@@ -1,0 +1,266 @@
+# Telim
+
+Telim is a Telegram Desktop client with **all Telegram features**, built with
+[CUI](https://github.com/yappologistic/CUI) for the UI instead of Qt.
+It is developed from the empty
+[zeroexlive/Telim](https://github.com/zeroexlive/Telim) repository, using
+[telegramdesktop/tdesktop](https://github.com/telegramdesktop/tdesktop)
+(v7.5.1) only as a *behaviour reference* — no tdesktop code is copied into
+Telim (tdesktop is GPLv3; Telim is written fresh).
+
+## Status: Fluid — Telegram Fluid redesign (on top of P1)
+
+P1 (TDLib wiring, real login) is done. The Fluid phase applies the
+Telegram Fluid redesign to the client as native C/CUI (design bundle:
+`~/workspace/telim-design/telegram-redesign/` — `preview.html` is a
+design reference only, never shipped):
+
+- **4-column layout at 1440×900:** rail 76 / chat list 320 / message
+  area / inspector 306, with the responsive rules from the design
+  system — below 1180px the inspector becomes an overlay popover
+  (panel button in the chat header), 900–1179 list 290, 720–899 compact
+  rail 64 + list 260, below 720 a single workspace (list or chat, with
+  a Back button). List and inspector widths are draggable splits and
+  persist, as do theme, density and inspector visibility, in
+  `~/.config/telim/fluid.conf`.
+- **Fluid themes from `tokens.json`:** light accent `#2163E8`, dark
+  accent `#78A8FF`, applied every frame on top of CUI's theme system
+  (`src/ui/fluid/theme.{h,cpp}`). Toggle from the rail (moon/sun) or
+  Settings. The in-app setting wins over CUI's `CUI_THEME` env var.
+- **Rail** (profile avatar, Chats / Personal / Groups / Channels /
+  Bots / Saved / Archive filters with real unread badges), **chat
+  tabs** (All / Unread / Groups / Channels), **search** (Ctrl+K
+  focuses it), **PINNED / RECENT sections** (pinned state read from
+  TDLib chat positions in live mode), **inspector** (profile, status,
+  shared-media tabs), **per-chat drafts** (a draft survives switching
+  chats and returns with the chat), and a working **Settings dialog**
+  (Light/Dark, compact density, reduced motion).
+- **Modules** (`src/ui/fluid/`, per the bundle's `AGENT_PROMPT.md`):
+  `theme`, `layout` (pure responsive rules), `state` (persisted UI
+  state), `widgets` (rail item, tab bar, chat row), `screens`
+  (inspector). The adapter to TDLib is unchanged from P1
+  (`onSelectChatLive`, `sendTextMessage`, `markChatRead` in
+  `src/main.cpp`); no network calls happen in paint callbacks.
+- **Bug fixed on the way in:** P1 left the P0 placeholder chats in the
+  list alongside live chats after login; the list is now cleared the
+  first time authorization reaches Ready.
+
+**Screenshots (headless, 2026-12-08):** `telim-fluid-light.png` and
+`telim-fluid-dark.png` (1440×900), `telim-fluid-1024.png` (1024×768),
+`telim-fluid-setup.png` (login setup screen) — in
+`~/workspace/your_files/`.
+
+**Not yet built (Fluid scope):** stories row (no stories backend in
+P1 — the row is omitted rather than faked), pinned-message strip (no
+pinned-message data in P1), inspector member list and shared-media
+content (tabs show an honest empty state), new-chat flow, in-chat
+search, calls UI beyond the existing P3 toasts, and the full Settings
+screens (language, notifications, storage, account). See "Known
+limits" for the measured deviations from the reference screenshots.
+
+## Status: P1 — TDLib wiring and real login
+
+P0 (skeleton, mock data only) is done. P1 wires up TDLib and real login:
+
+- **TDLib v1.8.71** (`tdlib/td`, commit `b04fce43`) built once and installed
+  to `~/workspace/telim/tdlib-install`; Telim links `Td::TdJson` and talks
+  to Telegram through TDLib's JSON interface (`src/tdlib_client.{h,cpp}`).
+- **Login screens in CUI:** phone number → SMS/code → 2FA password →
+  registration for new accounts, plus QR-code login
+  (`requestQrCodeAuthentication` — the link is shown as text in P1; a QR
+  image is P2 work). The auth state machine is driven by
+  `updateAuthorizationState`; TDLib parameters are sent automatically
+  (in TDLib 1.8.71 `setTdlibParameters` takes flat fields — no
+  `tdlibParameters` wrapper — and the database encryption key is one of
+  them; there is no separate encryption-key step).
+- **Session persistence:** TDLib's encrypted database in
+  `~/.local/share/telim/tdlib` (override with `TELIM_DATA_DIR`) keeps the
+  session, so a second launch goes straight to the chat list. The database
+  encryption key is a random 32-byte value stored in that directory
+  (`tdlib/key`).
+- **Live chat list, history and sending:** once logged in, the chat list,
+  message history and composer are driven by TDLib data
+  (`getChats`/`getChat`/`getChatHistory`/`sendMessage`, plus
+  `updateNewChat`/`updateChatLastMessage`/`updateNewMessage`).
+  `--mock` still runs the P0 mock layout for UI development with no
+  network at all.
+
+**Not yet done / untested:** a real Telegram login end-to-end (needs the
+user's phone number and the code they receive). Verified 2026-12-08: with
+the user's own `api_id`/`api_hash` the client initialises TDLib and
+reaches the phone-number login screen (headless smoke test, screenshot
+`telim-p1-login.png`). Presence (online/last-seen), avatars, media
+download/display, replies, and everything in P2/P3 are still to come.
+
+## Credentials — read this first
+
+Telim needs your **own** Telegram `api_id` / `api_hash`. Get them free at
+https://my.telegram.org (log in, go to "API development tools", create an
+app). **Never reuse tdesktop's api_id/api_hash.**
+
+Supply them in one of two ways (environment wins over the file):
+
+```sh
+export TELIM_API_ID=123456
+export TELIM_API_HASH=0123456789abcdef0123456789abcdef
+./build/telim
+```
+
+or write them to `~/.config/telim/api.env`:
+
+```
+TELIM_API_ID=123456
+TELIM_API_HASH=0123456789abcdef0123456789abcdef
+```
+
+Rules Telim follows: the values are never hard-coded, never logged, never
+committed (the config paths are git-ignored), and never entered in the UI.
+Without them the app shows setup help instead of logging in.
+
+## Architecture
+
+```
+CUI (UI, C99, immediate-mode)  <->  Telim app layer (C++17)
+                                        <->  TDLib v1.8.71 (Telegram core)
+```
+
+- **UI:** CUI v1.5.0, fetched by CMake FetchContent, pinned to tag `v1.5.0`.
+  One window, one frame function, app state in plain C++ structs. The
+  Fluid theme/layout/widgets live in `src/ui/fluid/` (`theme`, `layout`,
+  `state`, `widgets`, `screens`); `tests/test_fluid.cpp` covers the pure
+  layout/state logic (`g++ -std=c++17 -I src tests/test_fluid.cpp
+  src/ui/fluid/layout.cpp src/ui/fluid/state.cpp -o /tmp/test_fluid`).
+- **Telegram core:** [TDLib](https://github.com/tdlib/td). It handles the
+  network, encryption and local data storage, so Telim's own code is the UI
+  plus a thin TDLib client (`src/tdlib_client.{h,cpp}`, JSON interface) and
+  a dependency-free JSON parser (`src/json.h`).
+- **Reference:** `~/workspace/telim/tdesktop` (local clone, v7.5.1,
+  582,614 lines) is consulted for *what* Telegram Desktop does, never
+  copied for *how*.
+
+## Build on Linux
+
+Prerequisites: a C++17 compiler, CMake 3.14+, the X11 headers, OpenSSL,
+zlib and gperf (TDLib build only).
+
+```sh
+sudo apt install build-essential cmake libx11-dev libssl-dev zlib1g-dev gperf
+```
+
+Build TDLib once (takes a while — tens of minutes on a small machine;
+use `-j2` or less on low-memory machines):
+
+```sh
+git clone --depth 1 --branch v1.8.71 https://github.com/tdlib/td.git tdlib
+cmake -S tdlib -B tdlib/build -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=$PWD/tdlib-install
+cmake --build tdlib/build --target tdjson -j2
+cmake --install tdlib/build --prefix $PWD/tdlib-install
+```
+
+Then build Telim (it finds TDLib under `../tdlib-install` by default;
+override with `-DTDLIB_ROOT=...`). Without TDLib it still builds, but
+only `--mock` mode works:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+./build/telim            # live mode (needs credentials, see above)
+./build/telim --mock     # mock data, no network
+```
+
+The first configure downloads CUI v1.5.0 from GitHub (FetchContent).
+Windows and macOS builds use the same CMake project — CUI covers all three
+— but only Linux has been built and run so far.
+
+Environment variables from CUI that are useful while developing:
+
+```sh
+CUI_RENDERER=software ./build/telim   # force the software renderer
+CUI_SCREENSHOT=shot.png ./build/telim # save a screenshot and quit
+TELIM_WINDOW=1024x768 ./build/telim  # dev override for the window size
+                                      # (responsive screenshots; min 560x460)
+```
+
+The Fluid theme is controlled in-app (rail toggle / Settings) and
+persisted in `~/.config/telim/fluid.conf`; CUI's `CUI_THEME` env var is
+overridden by it.
+
+## td_api mapping (P1 verdicts)
+
+Checked against `td_api.tl` from TDLib v1.8.71 (full note:
+`~/workspace/analysis/Telim-p1-tdapi-mapping.md`). Every "Verify P1" /
+"Unverified" row from the roadmap now has a verdict. Headline: almost
+everything is TDLib-covered — including secret chats
+(`createNewSecretChat`, implemented in TDLib), Passport, Instant View
+data (`getWebPageInstantView`), voice transcription (`recognizeSpeech`),
+passkeys, Stars, stories and payments. The only remaining custom items
+are **call media transport** (signalling is TDLib; no tgvoip/RTP in
+TDLib), the **TON wallet + BOC handling** (no `getWallet` in `td_api.tl`),
+and the **Web Apps/games webview host** (data via `getWebAppUrl`; the
+webview + JS bridge is Telim's). All three are P3, fresh code modelled on
+the reference's behaviour, never copied.
+
+## Roadmap (condensed)
+
+Full inventory: see `Telim-roadmap.md` (goal document) — **every**
+Telegram Desktop `SourceFiles` section (44 directories + top-level files),
+each with its CUI equivalent and phase. Nothing is dropped; P3 is
+mandatory, not optional.
+
+- **P0 — Skeleton (done):** CMake + CUI window, 3-pane mock layout,
+  search, composer, theme toggle. No network.
+- **P1 — MVP chat (done 2026-12-08):** TDLib wiring, login (phone + code, QR),
+  session persistence, real chat list, 1-1/group text send/receive,
+  history. Verified headless: client reaches the phone login screen with
+  the user's credentials; live login end-to-end still needs the user's
+  phone number + code. In-chat search and photo display are still open
+  in P1.
+- **P2 — Everyday features:** replies, forwards, edit/delete, reactions,
+  stickers/emoji/GIFs, voice notes, media viewer, downloads, folders,
+  archive, contacts, notifications, settings, drafts, scheduled messages,
+  polls, bots/inline, saved messages, secret chats.
+- **Fluid — Telegram Fluid redesign (done 2026-12-08, on top of P1):**
+  4-column layout, Fluid themes, rail + tabs + PINNED/RECENT, inspector,
+  per-chat drafts, working appearance settings. Verified headless at
+  1440×900 light/dark and 1024×768; stories row, pinned strip, inspector
+  members/media content and full Settings screens remain open (see above).
+- **P3 — Advanced & completion (mandatory):** voice/video calls, stories,
+  channels admin + statistics, payments, Telegram Stars/gifts, wallet
+  (TON), Instant View, Passport, data export, multi-account, themes,
+  translation/transcription, business features, Web Apps/games, updater,
+  test harness — every remaining section, including the three custom items
+  above.
+
+Full parity is a long multi-phase programme; each P3 item is a subsystem on
+its own in the reference (calls ~46k lines, wallet ~76k, Instant View
+~114k in tdesktop).
+
+## Known limits
+
+- CUI has no screen-reader support, and Arabic/Persian text shaping is
+  partial/experimental (single-line fields only, with
+  `CUI_TEXT_SHAPING=ON`). **This build has shaping OFF**
+  (`CUI_TEXT_SHAPING=OFF` in the build cache), so RTL/shaping/IME
+  support is *not* claimed: Persian/Arabic chat text renders unshaped
+  and the layout does not mirror. Enabling CUI's experimental shaping
+  is a separate decision (it covers static RTL lines only).
+- **Fluid deviations from the reference screenshots** (measured, not
+  hidden): in dark mode outgoing bubbles use the dark accent `#78A8FF`
+  with dark text instead of the token's `#245BC9` with white text,
+  because CUI's chat component derives outgoing bubbles from the
+  accent token; rail nav items are 72px wide (not the spec's 60) so
+  the label and unread badge fit; CUI has no megaphone or bot glyph,
+  so Channels uses the Radio icon and Bots the At-sign; below 1180px
+  the inspector is an overlay popover rather than a docked panel, and
+  it starts closed at narrow widths until the panel button is pressed
+  (Esc/outside-click dismissal wins over the persisted open state).
+- CUI's chat component still renders a "?" avatar placeholder on
+  grouped incoming bubbles (pre-existing since P0, unchanged by Fluid).
+- No tdesktop code is in this repository. Behaviour is re-implemented
+  from the Telegram API via TDLib.
+
+## Licence
+
+To be decided by the project owner. Telim's own code is original;
+CUI is MIT, TDLib is Boost 1.0.
