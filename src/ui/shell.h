@@ -30,9 +30,15 @@
 // NOT here (deferred, with reasons):
 //   * Close-to-tray on window close: CUI 1.5.0 gives the app no close
 //     hook — its X11 backend sets running=false on WM_DELETE_WINDOW
-//     (cui_app_x11.c) — so closing the window quits. The tray's
-//     "Minimize to Tray" entry still hides the window, and the tray icon
-//     re-shows it. Real close-to-tray needs a CUI close hook (upstream).
+//     (cui_app_x11.c:780 in the pinned v1.5.0 headers) and cui_app.h
+//     exposes no on-close callback, no close veto, and no hide/show
+//     API (only minimize). Closing the window therefore still quits.
+//     TODO(P2): needs a CUI close hook (upstream). What IS built: the
+//     closeToTray_ setting below (persisted; the Settings → Advanced
+//     row shows the honest limitation), and the tray's "Minimize to
+//     Tray" entry, which hides the window with XUnmapWindow and
+//     re-shows it on tray click — the closest achievable behaviour
+//     with this CUI version. Never pretend the hook exists.
 //   * The secret typed debug codes on Settings Main are explicitly NOT
 //     reproduced (review INDEX).
 //   * Connecting-bubble "Try now": TDLib has no "restart the connection"
@@ -85,6 +91,12 @@ public:
     void setWorkMode(WorkMode m) { workMode_ = m; save(); }
     bool startMinimized() const { return startMinimized_; }
     void setStartMinimized(bool v) { startMinimized_ = v; save(); }
+    // "Close to tray" preference (see the NOT-here note above: the
+    // CUI close hook does not exist in v1.5.0, so this is the stored
+    // intent + the tray-minimize path, not a working close
+    // interception — the Settings row says so).
+    bool closeToTray() const { return closeToTray_; }
+    void setCloseToTray(bool v) { closeToTray_ = v; save(); }
     int autoLockMinutes() const { return autoLockMinutes_; }  // 0 = off
     void setAutoLockMinutes(int m) { autoLockMinutes_ = m; save(); }
 
@@ -152,6 +164,7 @@ private:
 
     WorkMode workMode_ = WorkMode::WindowAndTray;
     bool startMinimized_ = false;
+    bool closeToTray_ = false;
     int autoLockMinutes_ = 0;
     Geometry geometry_{};
     Content content_ = Content::Intro;

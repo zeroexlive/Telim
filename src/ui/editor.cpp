@@ -2,9 +2,13 @@
 // a behaviour reference only (see editor.h). No file IO, no FFmpeg, no
 // TDLib in this module.
 //
-// Deferred on purpose (see editor.h header): video editor, timelines,
-// animated/GIF export, link/location/weather/reaction/message scene items,
-// round-video recording.
+// Deferred (out of scope for this module — see the report): video editor
+// cover/quality re-encode beyond trim (trim is exported by
+// exportTrimmedVideo; quality downscale + GIF re-encode are still
+// open), animated/GIF export (incl. the 10 MB GIF gate — the gate
+// itself lives in editor_timelines.h), link / location / weather /
+// reaction / message scene items, round-video recording (needs the
+// calls capture stack).
 
 #include "ui/editor.h"
 
@@ -1630,6 +1634,7 @@ void refreshPreview(cui_ctx *ui, EditorState &st) {
 
 void finishEditor(cui_ctx *ui, EditorState &st, bool ok) {
     st.resultMods = st.mods;
+    if (st.hasVideo) st.videoResult = toVideoMods(st.videoTimeline);
     st.result = ok ? applyModifications(st.input, st.mods) : Image{};
     st.ok = ok;
     st.finished = true;
@@ -1640,6 +1645,7 @@ void requestSave(EditorState &st) {
     st.saved = true;
     st.saveCount++;
     st.resultMods = st.mods;  // snapshot; the layer stays open
+    if (st.hasVideo) st.videoResult = toVideoMods(st.videoTimeline);
 }
 
 void requestCancel(cui_ctx *ui, EditorState &st) {
@@ -1836,6 +1842,19 @@ void drawPaintTopBar(cui_ctx *ui, EditorState &st) {
         }
     }
     cui_box_end(ui);
+    // Timelines live in the top paint bar (editor.md §2.11): the video
+    // timeline (trim/playhead) and the audio timeline (waveform,
+    // volume, mute) sit between the Undo/Redo buttons and the canvas.
+    if (st.hasVideo) drawVideoTimeline(ui, st.videoTimeline,
+                                       st.videoSourceBytes);
+    if (st.hasAudio) {
+        bool removeRequested = false;
+        drawAudioTimeline(ui, st.audioTimeline, removeRequested);
+        if (removeRequested) {
+            st.hasAudio = false;
+            st.mods.hasAudio = false;
+        }
+    }
 }
 
 void drawPaintBottomBar(cui_ctx *ui, EditorState &st) {
@@ -2321,6 +2340,24 @@ EditorState makeProfilePhotoState(const Image &input) {
     return st;
 }
 
+EditorState makeVideoEditorState(const Image &input, double durationSeconds,
+                                 const std::vector<float> &audioPeaks,
+                                 int64_t sourceBytes) {
+    EditorState st;
+    st.input = input;
+    st.hasVideo = true;
+    st.videoTimeline.setDuration(
+        (int64_t)std::llround(durationSeconds * 1000.0));
+    st.videoSourceBytes = sourceBytes;
+    if (!audioPeaks.empty()) {
+        st.hasAudio = true;
+        st.audioTimeline.track.durationMs = st.videoTimeline.durationMs;
+        st.audioTimeline.track.trimOutMs = st.videoTimeline.durationMs;
+        st.audioTimeline.peaks = audioPeaks;
+    }
+    return st;
+}
+
 void destroyEditorTextures(cui_ctx *ui, EditorState &st) {
     if (st.tex != 0) {
         cui_image_destroy(ui, st.tex);
@@ -2452,6 +2489,18 @@ bool drawPhotoEditor(cui_ctx *ui, EditorState &st) {
             syncCropFromDisplayed(st);
         }
         st.canvasRect = cui_last_rect(ui);
+        // Video editor layout (editor.md §2.5): the timelines sit
+        // under the canvas, above the controls bar.
+        if (st.hasVideo)
+            drawVideoTimeline(ui, st.videoTimeline, st.videoSourceBytes);
+        if (st.hasAudio) {
+            bool removeRequested = false;
+            drawAudioTimeline(ui, st.audioTimeline, removeRequested);
+            if (removeRequested) {
+                st.hasAudio = false;
+                st.mods.hasAudio = false;
+            }
+        }
     } else {
         drawPaintTopBar(ui, st);
         if (st.tex != 0) {
@@ -2491,8 +2540,9 @@ bool drawPhotoEditor(cui_ctx *ui, EditorState &st) {
     // TODO: story-only scene items (Link / Location / Weather / Reaction /
     // Message) are NOT in scope for this module (editor.md §4.4) — no
     // buttons for them are shown; the scene holds Line/Text/Shape/Sticker
-    // only. Likewise the video editor, timelines and animated export are
-    // separate tranches (see editor.h).
+    // only. Likewise the video quality downscale + GIF re-encode and
+    // animated export are separate tranches (see editor.h). The video
+    // and audio timelines ARE built (editor_timelines.h, drawn above).
 
     cui_box_end(ui);
     return st.finished;

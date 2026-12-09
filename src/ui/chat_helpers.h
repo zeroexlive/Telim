@@ -6,9 +6,13 @@
 // (own words; no tdesktop code copied, tdesktop is GPLv3). The note's §5
 // is the spec:
 //   * Picker panel (TabbedSelector, tabs Emoji/Stickers/Gifs/Masks):
-//     Telim builds the panel on CUI. GIFs and Masks tabs are DEFERRED —
-//     GIFs need inline-bot results (no data source in the foundation
-//     model) and masks need mask sticker sets plumbed through Session.
+//     Telim builds the panel on CUI. GIFs and Masks tabs are BUILT in
+//     the completion tranche: GIFs from inline-bot results (the GIF
+//     search bot from option "animation_search_bot_username", via
+//     inline_bots::buildGetInlineQueryResults; saved GIFs need
+//     getSavedAnimations plumbing in Session — not built, the tab
+//     shows inline results only) and masks from mask sticker sets
+//     (stickerType "stickerTypeMask", filterMaskStickerSets).
 //   * Autocomplete (FieldAutocomplete, four types Mentions/Hashtags/
 //     BotCommands/Stickers): pure logic here, no CUI dependency.
 //   * Bot reply keyboard (BotKeyboard): rendered from the reply-markup
@@ -32,6 +36,7 @@
 #include <vector>
 
 #include "data/model.h"
+#include "ui/inline_bots.h"
 
 namespace telim::chathelpers {
 
@@ -51,7 +56,22 @@ const std::vector<EmojiEntry> &emojiTable();
 const char *emojiCategoryName(int index);  // 0..6, else nullptr
 
 // ---------------------------------------------------------------- picker
-enum class PickerTab { Emoji = 0, Stickers = 1 };
+// Tabs (chat_helpers.md §2.1: SelectorTab { Emoji, Stickers, Gifs,
+// Masks }). All four are built now; the GIF tab needs a GifTabInput
+// (null = the tab shows its empty state), the Masks tab filters the
+// caller's set ids by stickerType.
+enum class PickerTab { Emoji = 0, Stickers = 1, Gifs = 2, Masks = 3 };
+
+// GIF-tab input for the picker (completion tranche): the results to
+// show for the current picker search text (live inline-bot results
+// or mock rows, owned by the caller), whether a request is in flight,
+// and the query/bot the results came from (needed to send the pick).
+struct GifTabInput {
+    const std::vector<inline_bots::InlineResult> *results = nullptr;
+    bool loading = false;
+    int64_t queryId = 0;
+    int64_t botUserId = 0;
+};
 
 struct PickerState {
     PickerTab tab = PickerTab::Emoji;
@@ -71,12 +91,17 @@ struct PickerState {
 //     StickerSet carries only a count, no per-sticker file ids, so the
 //     picker can only hand the caller the set (main.cpp opens the set /
 //     sends once per-sticker data exists — P2 media work).
+//   - GIF chosen: `isGif` is true and `gifResultId` names the inline
+//     result; the caller sends it with sendInlineQueryResultMessage
+//     (queryId/botUserId come from the GifTabInput that supplied it).
 struct PickerChoice {
     bool chosen = false;
     bool isSticker = false;
+    bool isGif = false;
     std::string emoji;        // emoji choice: the UTF-8 emoji to insert
     int64_t stickerSetId = 0; // sticker choice: the set id
     std::string stickerSetName;
+    std::string gifResultId;  // GIF choice: the inline result id
 };
 
 // Pure: maintain the recent-emoji list (prepend, dedupe, cap).
@@ -91,15 +116,23 @@ std::vector<EmojiEntry> filterEmoji(const PickerState &state,
 std::vector<data::StickerSet> filterStickerSets(
     const data::Session &session, const std::vector<int64_t> &setIds,
     const std::string &query);
+// Pure: mask sticker sets only (stickerType "stickerTypeMask" —
+// chat_helpers.md §2.1 SelectorTab::Masks), matching `query` the same
+// way. Empty query returns all mask sets.
+std::vector<data::StickerSet> filterMaskStickerSets(
+    const data::Session &session, const std::vector<int64_t> &setIds,
+    const std::string &query);
 
 // Render the picker panel. `setIds` are the sticker-set ids the caller
 // tracks (from StickerSetUpdated events) — Session has no enumerate-all
-// sticker-sets accessor, so the caller owns the id list. Returns the
-// choice made this frame (chosen=false while the picker is just open).
-// The picker never writes into the composer itself.
+// sticker-sets accessor, so the caller owns the id list. `gif` supplies
+// the GIF tab's results (nullptr = GIF tab shows its empty state).
+// Returns the choice made this frame (chosen=false while the picker is
+// just open). The picker never writes into the composer itself.
 PickerChoice drawEmojiPicker(cui_ctx *ui, data::Session &session,
                              PickerState &state,
-                             const std::vector<int64_t> &setIds);
+                             const std::vector<int64_t> &setIds,
+                             const GifTabInput *gif = nullptr);
 
 // ---------------------------------------------------------------- autocomplete
 // The four FieldAutocomplete types (chat_helpers.md §2.5). `:` maps to

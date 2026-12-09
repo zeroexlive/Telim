@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -44,16 +45,21 @@
 #include <vector>
 
 #include "apiwrap/api_wrap.h"
+#include "data/accounts.h"
 #include "data/model.h"
 #include "data/profile.h"
+#include "data/secret_chat.h"
 #include "data/settings_store.h"
 #include "media/audio.h"
+#include "media/demo_media.h"
 #include "media/ffmpeg_util.h"
+#include "media/mpris.h"
 #include "news/news_model.h"
 #include "tdlib_client.h"
 #include "ui/boxes/peer_list_box.h"
 #include "ui/calls.h"
 #include "ui/chat_helpers.h"
+#include "ui/completion.h"
 #include "ui/dialogs.h"
 #include "ui/editor.h"
 #include "ui/export.h"
@@ -68,6 +74,7 @@
 #include "ui/inline_bots.h"
 #include "ui/iv.h"
 #include "ui/kit.h"
+#include "ui/live_stream.h"
 #include "ui/media_viewer.h"
 #include "ui/menu.h"
 #include "ui/news.h"
@@ -159,9 +166,10 @@ void addMockChat(int64_t id, const char *title, const char *kind,
 // The binary fixtures were removed from the repo (tests generate
 // their media in-test now, see tests/media_gen.h); the dir is found
 // via $TELIM_FIXTURES_DIR, ./tests/fixtures, or the workspace
-// checkout. A dir without the media files counts as absent, so mock
-// media messages are simply not seeded (the seeded rows would
-// otherwise point at deleted files).
+// checkout. A dir without the media files counts as absent —
+// seedMockData() then falls back to the runtime-generated demo media
+// (src/media/demo_media.*), so the Media chat still appears in a
+// plain checkout.
 std::string g_fixturesDir;
 
 std::string findFixturesDir() {
@@ -332,6 +340,15 @@ void seedMockData() {
     // tabs can all be exercised in mock mode. Skipped when the
     // fixtures dir is absent (e.g. a bare checkout without tests/).
     g_fixturesDir = findFixturesDir();
+    if (g_fixturesDir.empty()) {
+        // Completion C: no fixtures in the repo any more — generate
+        // the demo media at runtime into the per-user cache dir
+        // (src/media/demo_media.*) instead of hiding the Media chat.
+        // A real fixtures dir (TELIM_FIXTURES_DIR) still wins above.
+        std::string demoDir, demoErr;
+        if (telim::media::ensureDemoMedia(demoDir, &demoErr))
+            g_fixturesDir = demoDir;
+    }
     if (!g_fixturesDir.empty()) {
         std::string F = g_fixturesDir + "/";
         addMockChat(-11, "Media", "Chat", "test fixtures", 0, false, false,
@@ -724,14 +741,25 @@ int64_t g_selectedChatId = 0;
 telim::dialogs::DialogsState g_dialogsState;
 telim::history::HistoryState g_historyState;
 bool g_globalSearchActive = false;  // list column shows search results
-int64_t g_forwardMessageId = 0;     // message being forwarded (0 = none)
-telim::boxes::PeerListBoxState g_forwardBoxState;
-bool g_forwardBoxOpen = false;
 telim::boxes::PeerListBoxState g_newChatBoxState;
 bool g_newChatBoxOpen = false;
-int64_t g_pendingDeleteMessageId = 0;  // message awaiting delete confirm
-bool g_deleteConfirmOpen = false;
 int64_t g_pendingSelectChatId = 0;  // select once it arrives (new chat)
+
+// Completion tranche state (owned here, drawn by drawOverlayBoxes /
+// the chat view): reaction picker, schedule + mute pickers, send-files
+// + share + pin + delete boxes, and the GIF-tab query state. The old
+// forward PeerListBox (g_forwardBox*) is gone: forwarding goes through
+// the share box (multi-select + comment); the plain delete confirm is
+// gone too (the delete box carries the revoke choice).
+telim::completion::ReactionPickerState g_reactPicker;
+telim::completion::SchedulePickerState g_schedulePicker;
+telim::completion::MutePickerState g_mutePicker;
+telim::completion::SendFilesState g_sendFiles;
+telim::completion::ShareState g_shareBox;
+telim::completion::PinMessageState g_pinBox;
+telim::completion::DeleteMessageState g_deleteBox;
+telim::completion::GifTabState g_gifTab;
+int64_t g_gifBotRequestExtra = 0;  // @extra of searchPublicChat (GIF bot)
 fluid::ChatFilter g_lastSyncedFilter = fluid::ChatFilter::All;
 bool g_dialogsFilterSynced = false;
 
@@ -740,6 +768,19 @@ bool g_dialogsFilterSynced = false;
 // video player's audio chunks), media viewer, stories viewer, player
 // bar, and the photo editor (one open editor at a time).
 telim::media::AudioEngine g_audio;
+// Completion B: multi-account registry (per-account TDLib data dirs),
+// the MPRIS service for the audio engine, and the secret-chat flow.
+telim::accounts::AccountManager g_accounts;
+telim::media::MprisService g_mpris;
+bool g_mprisStarted = false;  // start attempted once (never retried noisily)
+bool g_accountsOpen = false;  // accounts panel
+telim::boxes::PeerListBoxState g_secretBoxState;
+bool g_secretBoxOpen = false;  // "New secret chat" contact picker
+int64_t g_secretCreateExtra = 0;  // @extra of createNewSecretChat in flight
+bool g_justRegistered = false;  // set on registerUser; toast once at Ready
+bool g_closeSecretConfirmOpen = false;  // close-secret-chat confirm box
+int64_t g_closeSecretChatId = 0;  // chat id awaiting close confirmation
+std::string g_pendingRemoveAccountId;  // account awaiting remove confirm
 telim::ui::mediaviewer::ViewerState g_viewer;
 telim::ui::stories::StoriesState g_stories;
 telim::ui::playerbar::PlayerBarState g_playerBar;
@@ -781,6 +822,11 @@ telim::info::StatsPageState g_statsPageState;
 telim::walletui::WalletUiState g_walletState;
 telim::news::NewsController g_news;
 telim::newsui::NewsUiState g_newsUi;
+// Completion C: live-stream viewer state + its mock/local player.
+// Opened by the main-menu "Live Streams" row and the
+// TELIM_DEBUG_LIVESTREAM dev override in main().
+telim::ui::livestream::LiveStreamState g_liveStream;
+telim::ui::livestream::LivePlayer g_livePlayer;
 int g_statsOpen = 0;         // TELIM_DEBUG_STATS*: 0 none, 1 stats,
 // 2 message statistics, 3 revenue statistics
 int64_t g_statsMessageId = 0;
@@ -798,6 +844,8 @@ float g_savedChatRatio = -1;
 void activateMenuRow(cui_ctx *ui, const std::string &id);
 void handleTrayAction(cui_ctx *ui, const telim::tray::Action &a);
 void selectChat(int index);  // defined with the Fluid selection helpers
+void openShareBox(int64_t fromChatId, int64_t messageId);
+void openDeleteBox(int64_t chatId, int64_t messageId);
 void openSharedMediaMessage(int64_t chatId, int tab, int64_t messageId);
 void pumpStreamingDownloads();  // media helpers, defined below applyUpdates
 void openEditorForPath(const std::string &path);  // media helpers, below
@@ -941,6 +989,22 @@ void onSelectChatLive(int index) {
 }
 
 void applyUpdates(const std::vector<Json> &updates) {
+    // Secret-chat create flow: the createNewSecretChat response is a
+    // `chat` object carrying our @extra. Remember it for selection
+    // once it lands in the Session (updateNewChat may arrive first;
+    // the pending-select block below handles the ordering either way).
+    if (g_secretCreateExtra != 0) {
+        for (const Json &frame : updates) {
+            const Json *extra = frame.find("@extra");
+            if (!extra || extra->asInt() != g_secretCreateExtra) continue;
+            if (frame.tdType() == "chat") {
+                const Json *id = frame.find("id");
+                if (id) g_pendingSelectChatId = id->asInt();
+            }
+            g_secretCreateExtra = 0;  // chat response or error: done
+            break;
+        }
+    }
     // Some frames are responses owned by the core-messaging modules,
     // not updates: route them first and keep them out of handleUpdates
     // (which would ignore the pinned `message` response and has no
@@ -951,6 +1015,25 @@ void applyUpdates(const std::vector<Json> &updates) {
         if (telim::dialogs::applyGlobalSearchResponse(
                 telim::dialogs::globalSearchResults(), g_session, frame))
             continue;
+        // Completion tranche: in-chat search + GIF-tab inline results.
+        if (telim::completion::applyChatSearchResponse(
+                g_historyState.search, g_session, frame))
+            continue;
+        if (telim::completion::applyGifSearchResponse(g_gifTab, frame))
+            continue;
+        // GIF search-bot resolution: the searchPublicChat response for
+        // the animation bot username carries the bot's chat id.
+        if (g_gifBotRequestExtra != 0) {
+            const Json *extra = frame.find("@extra");
+            if (extra && extra->asInt() == g_gifBotRequestExtra) {
+                if (frame.tdType() == "chat") {
+                    if (const Json *id = frame.find("id"))
+                        g_gifTab.botUserId = id->asInt();
+                }
+                g_gifBotRequestExtra = 0;
+                continue;
+            }
+        }
         // Features tranche: call updates go to the calls state machine
         // (updateCall / updateGroupCall / participants / verification).
         // Passport/payment responses are matched by @extra in their own
@@ -1040,12 +1123,10 @@ void openViewerForMessage(const telim::data::Message &m) {
     if (album.empty())
         album.push_back(telim::ui::mediaviewer::fromMessage(m));
     g_viewer.onForward = [](int64_t, int64_t messageId) {
-        g_forwardMessageId = messageId;
-        g_forwardBoxOpen = true;
+        openShareBox(g_selectedChatId, messageId);
     };
     g_viewer.onDelete = [](int64_t, int64_t messageId) {
-        g_pendingDeleteMessageId = messageId;
-        g_deleteConfirmOpen = true;
+        openDeleteBox(g_selectedChatId, messageId);
     };
     g_viewer.onGoToMessage = [](int64_t chatId, int64_t) {
         int idx = findChatIndex(chatId);
@@ -1378,13 +1459,27 @@ void openSharedMediaMessage(int64_t chatId, int tab, int64_t messageId) {
 
 // Open the photo editor for a local image file.
 void openEditorForPath(const std::string &path) {
+    telim::media::MediaInfo info = telim::media::probeFile(path);
     telim::media::Image img;
     if (!telim::media::decodeImageFile(path, img)) return;
     telim::editor::Image eimg;
     eimg.w = img.w;
     eimg.h = img.h;
     eimg.rgba = std::move(img.rgba);
-    g_editor = telim::editor::makeEditorState(eimg);
+    if (info.kind == telim::media::MediaKind::Video &&
+        info.durationSeconds > 0) {
+        // Video editor (editor.md §2.5): first frame as the canvas
+        // plus the video/audio timelines; trim is exported on Done
+        // by handleEditorOverlay().
+        std::error_code ec;
+        int64_t bytes = (int64_t)std::filesystem::file_size(path, ec);
+        std::vector<float> peaks;
+        if (info.hasAudio) peaks = telim::media::waveformPeaks(path);
+        g_editor = telim::editor::makeVideoEditorState(
+            eimg, info.durationSeconds, peaks, ec ? 0 : bytes);
+    } else {
+        g_editor = telim::editor::makeEditorState(eimg);
+    }
     g_editor->hasSaveButton = true;
     g_editorPath = path;
 }
@@ -1399,6 +1494,43 @@ void restartClient() {
     g_selectedChatId = 0;
     g_code[0] = '\0';
     g_password[0] = '\0';
+}
+
+// ------------------------------------------------- multi-account (Completion B)
+// Each account has its own TDLib data dir (main-session.md §5.1: one
+// TDLib client per account; switching is Telim-side client/session
+// management). Switching stops the current client, clears the Session,
+// and starts a fresh client on the new account's dir; dialogs/history
+// reload from the new session's updates.
+void clearLiveState();  // defined below (login section)
+void startClientForAccount(const telim::accounts::Account &acc) {
+    g_td.stop();
+    clearLiveState();  // drops session + selection + request flags
+    g_selected = 0;
+    g_selectedChatId = 0;
+    g_code[0] = '\0';
+    g_password[0] = '\0';
+    g_startAttempted = true;
+    g_td.start(g_creds, acc.dataDir);
+}
+
+bool switchAccount(const std::string &id) {
+    const telim::accounts::Account *acc = g_accounts.account(id);
+    if (!acc) return false;
+    if (g_accounts.activeId() == id) return true;
+    g_accounts.setActive(id);
+    if (g_mock) {
+        // Mock mode: no client to restart; reseed the mock chats under
+        // the new account.
+        clearLiveState();
+        g_selected = 0;
+        g_selectedChatId = 0;
+        seedMockData();
+        return true;
+    }
+    if (!g_creds.present) return true;  // no login yet; dir applies on start
+    startClientForAccount(*acc);
+    return true;
 }
 
 // ------------------------------------------------------- Fluid selection/drafts
@@ -1502,12 +1634,20 @@ int64_t nextMockMsgId() {
 }
 
 void sendTextOrMock(int64_t chatId, const std::string &text,
-                    int64_t replyToId) {
+                    int64_t replyToId,
+                    const telim::SendOptions &extra = telim::SendOptions()) {
     if (text.empty() || chatId == 0) return;
     if (!g_mock) {
-        telim::SendOptions opts;
+        telim::SendOptions opts = extra;
         opts.replyToMessageId = replyToId;
         g_api.sendText(chatId, text, opts);
+        return;
+    }
+    // Mock mode cannot schedule or send silently: scheduling needs the
+    // server, and silent is a server-side flag. Say so instead of
+    // pretending the message was scheduled.
+    if (extra.scheduleDate != 0 || extra.sendWhenOnline) {
+        // The caller (schedule picker) already toasts; nothing is sent.
         return;
     }
     telim::data::Message m;
@@ -1545,8 +1685,11 @@ void executeChatMenuAction(cui_ctx *ui, int action, int64_t chatId) {
             break;
         }
         case MenuAction::kMuteCustom:
-            cui_toast_ex(ui, "Custom mute duration picker arrives in P2",
-                         nullptr);
+            // "Mute for…" — the duration picker (presets + custom).
+            // The choice is executed in drawOverlayBoxes.
+            g_mutePicker = telim::completion::MutePickerState{};
+            g_mutePicker.open = true;
+            g_mutePicker.chatId = chatId;
             break;
         case MenuAction::kUnmute:
         case MenuAction::kUnmuteAction:
@@ -1578,15 +1721,55 @@ void executeChatMenuAction(cui_ctx *ui, int action, int64_t chatId) {
                          nullptr);
             break;
         }
+        case MenuAction::kCloseSecretChat: {
+            // Secret chat close: confirm first (the chat and its
+            // messages are gone on this device). The confirm box is
+            // drawn by drawOverlayBoxes; the close itself happens
+            // there, after the user confirms.
+            if (chat->isSecret()) {
+                g_closeSecretChatId = chatId;
+                g_closeSecretConfirmOpen = true;
+            }
+            break;
+        }
         default:
             break;
     }
 }
 
+// Completion tranche helpers: open the share box (forward), the
+// delete box (revoke choice), and the reaction picker for one message.
+void openShareBox(int64_t fromChatId, int64_t messageId) {
+    g_shareBox = telim::completion::ShareState{};
+    g_shareBox.open = true;
+    g_shareBox.fromChatId = fromChatId;
+    g_shareBox.messageId = messageId;
+}
+
+void openDeleteBox(int64_t chatId, int64_t messageId) {
+    g_deleteBox = telim::completion::DeleteMessageState{};
+    g_deleteBox.open = true;
+    g_deleteBox.chatId = chatId;
+    g_deleteBox.messageId = messageId;
+    bool mine = false;
+    if (const telim::data::Chat *c = g_session.chat(chatId)) {
+        if (const telim::data::Message *m =
+                telim::history::findMessageInWindow(*c, messageId))
+            mine = m->mine;
+    }
+    g_deleteBox.mine = mine;
+    // Delete-for-everyone is offered for the user's own messages; for
+    // others' messages the model carries no admin rights, so the
+    // checkbox is hidden and the delete is for-self only.
+    g_deleteBox.revoke = mine;
+    g_deleteBox.revokeOffered = mine;
+}
+
 // Execute one message context-menu action (menu::MenuAction), returned
-// by the history module. Forward opens the PeerListBox; Edit arms the
-// composer's edit mode; Delete opens the confirm box (drawn by
-// drawOverlayBoxes); React has no picker yet.
+// by the history module. Forward opens the share box; Edit arms the
+// composer's edit mode; Delete opens the delete box (drawn by
+// drawOverlayBoxes); React opens the reaction picker; Pin opens the
+// pin-message confirm box.
 void executeMessageMenuAction(cui_ctx *ui, int action, int64_t chatId,
                               int64_t messageId) {
     using telim::menu::MenuAction;
@@ -1596,9 +1779,7 @@ void executeMessageMenuAction(cui_ctx *ui, int action, int64_t chatId,
             g_historyState.replyToId = messageId;
             break;
         case MenuAction::kForward:
-            g_forwardMessageId = messageId;
-            g_forwardBoxState = telim::boxes::PeerListBoxState{};
-            g_forwardBoxOpen = true;
+            openShareBox(chatId, messageId);
             break;
         case MenuAction::kCopy: {
             const telim::data::Message *m = nullptr;
@@ -1623,11 +1804,32 @@ void executeMessageMenuAction(cui_ctx *ui, int action, int64_t chatId,
             break;
         }
         case MenuAction::kDelete:
-            g_pendingDeleteMessageId = messageId;
-            g_deleteConfirmOpen = true;
+            openDeleteBox(chatId, messageId);
             break;
-        case MenuAction::kReact:
-            cui_toast_ex(ui, "Reactions picker arrives in P2", nullptr);
+        case MenuAction::kReact: {
+            // Open the quick-reaction picker for this message. The
+            // picker's choice is executed in drawOverlayBoxes (live:
+            // add/removeMessageReaction + optimistic local update;
+            // mock: local update only).
+            g_reactPicker = telim::completion::ReactionPickerState{};
+            g_reactPicker.open = true;
+            g_reactPicker.chatId = chatId;
+            g_reactPicker.messageId = messageId;
+            if (const telim::data::Chat *c = g_session.chat(chatId)) {
+                if (const telim::data::Message *m =
+                        telim::history::findMessageInWindow(*c, messageId)) {
+                    for (const telim::data::Message::Reaction &r :
+                         m->reactions)
+                        if (r.mine) g_reactPicker.mineEmoji.push_back(r.emoji);
+                }
+            }
+            break;
+        }
+        case MenuAction::kPinMessage:
+            g_pinBox = telim::completion::PinMessageState{};
+            g_pinBox.open = true;
+            g_pinBox.chatId = chatId;
+            g_pinBox.messageId = messageId;
             break;
         default:
             break;
@@ -1686,23 +1888,43 @@ void handleEditorOverlay(cui_ctx *ui) {
     if (!g_editor) return;
     if (telim::editor::drawPhotoEditor(ui, *g_editor)) {
         if (g_editor->ok && !g_editorPath.empty()) {
-            // Save the edited result back over the source file:
-            // PNG-encode via the FFmpeg wrapper, then write the bytes out.
-            telim::media::Image out;
-            out.w = g_editor->result.w;
-            out.h = g_editor->result.h;
-            out.rgba = g_editor->result.rgba;
-            std::vector<uint8_t> png;
-            bool saved = false;
-            if (telim::media::encodePng(out, png)) {
-                std::ofstream f(g_editorPath, std::ios::binary);
-                if (f) {
-                    f.write(reinterpret_cast<const char *>(png.data()),
-                            (std::streamsize)png.size());
-                    saved = f.good();
+            if (g_editor->hasVideo && g_editor->videoTrimChanged()) {
+                // Video trim: export the trimmed range (stream-copy
+                // re-mux, editor_timelines.h) next to the source
+                // instead of overwriting it with a PNG still.
+                std::filesystem::path src(g_editorPath);
+                std::filesystem::path dst =
+                    src.parent_path() /
+                    (src.stem().string() + "-trimmed.mp4");
+                std::string err;
+                bool ok = telim::editor::exportTrimmedVideo(
+                    g_editorPath, dst.string(), g_editor->videoResult,
+                    &err);
+                cui_toast_ex(ui,
+                             ok ? ("Trimmed video saved to " + dst.string())
+                                    .c_str()
+                                  : ("Trim export failed: " + err).c_str(),
+                             nullptr);
+            } else {
+                // Save the edited result back over the source file:
+                // PNG-encode via the FFmpeg wrapper, then write the bytes out.
+                telim::media::Image out;
+                out.w = g_editor->result.w;
+                out.h = g_editor->result.h;
+                out.rgba = g_editor->result.rgba;
+                std::vector<uint8_t> png;
+                bool saved = false;
+                if (telim::media::encodePng(out, png)) {
+                    std::ofstream f(g_editorPath, std::ios::binary);
+                    if (f) {
+                        f.write(reinterpret_cast<const char *>(png.data()),
+                                (std::streamsize)png.size());
+                        saved = f.good();
+                    }
                 }
+                cui_toast_ex(ui, saved ? "Photo saved" : "Save failed",
+                             nullptr);
             }
-            cui_toast_ex(ui, saved ? "Photo saved" : "Save failed", nullptr);
         }
         g_editor.reset();
         g_editorPath.clear();
@@ -1710,50 +1932,165 @@ void handleEditorOverlay(cui_ctx *ui) {
 }
 
 void drawOverlayBoxes(cui_ctx *ui) {
-    if (g_forwardBoxOpen) {
-        telim::boxes::PeerListBoxOpts opts;
-        opts.title = "Forward to…";
-        opts.confirmLabel = "Forward";
-        opts.mode = telim::boxes::PeerListMode::Single;
-        telim::boxes::PeerListBoxResult r = telim::boxes::drawPeerListBox(
-            ui, g_session, g_forwardBoxState, opts);
-        if (r.confirmed && !r.selectedIds.empty() &&
-            g_forwardMessageId != 0) {
-            int64_t target = r.selectedIds[0];
-            if (!g_mock) {
-                g_api.forwardMessages(target, g_selectedChatId,
-                                      {g_forwardMessageId},
-                                      telim::SendOptions(), false, false);
-            } else {
-                // Mock: copy the message into the target chat locally.
-                // The copy needs a fresh id (id 0 is the "no message"
-                // sentinel — findMessageInWindow refuses it), mine /
-                // sent / now, and the source chat as its
-                // forwarded-from.
-                const telim::data::Message *m = nullptr;
-                if (const telim::data::Chat *c =
-                        g_session.chat(g_selectedChatId))
-                    m = telim::history::findMessageInWindow(
-                        *c, g_forwardMessageId);
-                if (m) {
-                    telim::data::Message copy = *m;
-                    copy.id = nextMockMsgId();
-                    copy.mine = true;
-                    copy.date = (int64_t)std::time(nullptr);
-                    copy.status = telim::data::Message::Status::Sent;
-                    copy.replyToId = 0;
-                    if (const telim::data::Chat *sc =
-                            g_session.chat(g_selectedChatId))
-                        copy.forwardedFrom = sc->title;
-                    g_session.addMessage(target, copy);
+    // Share box (forward with multi-select + comment). Live: one
+    // forwardMessages per target, then the comment as a message to
+    // each target when non-empty. Mock: copy the message locally into
+    // each target chat, then the comment as a local message.
+    if (g_shareBox.open) {
+        bool send = telim::completion::drawShareBox(ui, g_session, g_shareBox);
+        if (send && g_shareBox.messageId != 0 &&
+            !g_shareBox.peers.selectedIds.empty()) {
+            int64_t fromChat = g_shareBox.fromChatId;
+            int64_t msgId = g_shareBox.messageId;
+            std::string comment = g_shareBox.comment;
+            bool sendCopy = g_shareBox.sendCopy;
+            bool removeCaption = g_shareBox.removeCaption;
+            for (int64_t target : g_shareBox.peers.selectedIds) {
+                if (!g_mock) {
+                    telim::SendOptions opts;
+                    g_api.forwardMessages(target, fromChat, {msgId}, opts,
+                                          sendCopy, removeCaption);
+                    if (!comment.empty())
+                        g_api.sendText(target, comment, telim::SendOptions());
+                } else {
+                    const telim::data::Message *m = nullptr;
+                    if (const telim::data::Chat *c = g_session.chat(fromChat))
+                        m = telim::history::findMessageInWindow(*c, msgId);
+                    if (m) {
+                        telim::data::Message copy = *m;
+                        copy.id = nextMockMsgId();
+                        copy.mine = true;
+                        copy.date = (int64_t)std::time(nullptr);
+                        copy.status = telim::data::Message::Status::Sent;
+                        copy.replyToId = 0;
+                        if (const telim::data::Chat *sc =
+                                g_session.chat(fromChat))
+                            copy.forwardedFrom = sc->title;
+                        g_session.addMessage(target, copy);
+                    }
+                    if (!comment.empty())
+                        sendTextOrMock(target, comment, 0);
                 }
             }
-            cui_toast_ex(ui, "Forwarded", nullptr);
-            g_forwardBoxOpen = false;
-            g_forwardMessageId = 0;
-        } else if (r.cancelled) {
-            g_forwardBoxOpen = false;
-            g_forwardMessageId = 0;
+            cui_toast_ex(ui, "Shared", nullptr);
+        }
+    }
+    // Reaction picker: execute the pick. Toggling uses
+    // add/removeMessageReaction (the single-reaction calls); the local
+    // state updates optimistically and the server's
+    // updateMessageInteractionInfo reconciles it (ApiWrap branch).
+    if (g_reactPicker.open) {
+        std::string emoji =
+            telim::completion::drawReactionPicker(ui, g_reactPicker);
+        if (!emoji.empty()) {
+            int64_t chatId = g_reactPicker.chatId;
+            int64_t msgId = g_reactPicker.messageId;
+            bool mineNow =
+                std::find(g_reactPicker.mineEmoji.begin(),
+                          g_reactPicker.mineEmoji.end(),
+                          emoji) != g_reactPicker.mineEmoji.end();
+            telim::Json reaction =
+                telim::completion::reactionTypeJson(emoji);
+            if (!g_mock) {
+                if (mineNow)
+                    g_api.reactions().removeMessageReaction(chatId, msgId,
+                                                            reaction);
+                else
+                    g_api.reactions().addMessageReaction(chatId, msgId,
+                                                         reaction, false,
+                                                         true);
+            }
+            g_session.applyLocalReaction(chatId, msgId, emoji, !mineNow);
+        }
+    }
+    // Schedule picker: the draft snapshot is sent with the picked date.
+    if (g_schedulePicker.open) {
+        int64_t date =
+            telim::completion::drawSchedulePicker(ui, g_schedulePicker);
+        if (date != 0 && !g_schedulePicker.text.empty()) {
+            int64_t chatId = g_schedulePicker.chatId;
+            std::string text = g_schedulePicker.text;
+            int64_t replyTo = g_schedulePicker.replyToId;
+            if (g_mock) {
+                cui_toast_ex(ui,
+                             "Scheduled sends need a live connection",
+                             nullptr);
+            } else {
+                telim::SendOptions opts;
+                opts.scheduleDate = (int32_t)date;
+                sendTextOrMock(chatId, text, replyTo, opts);
+                cui_toast_ex(ui, "Message scheduled", nullptr);
+            }
+            // The draft was consumed by the schedule: clear it.
+            telim::history::clearDraftForChat(g_session, chatId,
+                                              g_historyState);
+        }
+    }
+    // Mute picker: apply the picked duration via setChatMute.
+    if (g_mutePicker.open) {
+        int64_t seconds =
+            telim::completion::drawMutePicker(ui, g_mutePicker);
+        if (seconds >= -1) {
+            int64_t chatId = g_mutePicker.chatId;
+            if (!g_mock) g_api.setChatMute(chatId, seconds);
+            if (telim::data::Chat *chat = g_session.chat(chatId))
+                chat->mute = seconds == 0
+                                 ? telim::data::Chat::Mute::Unmuted
+                                 : telim::data::Chat::Mute::Muted;
+            std::string label = "Chat muted for " +
+                                telim::completion::muteDurationLabel(seconds);
+            cui_toast_ex(ui, label.c_str(), nullptr);
+        }
+    }
+    // Send-files box (attach button in the composer).
+    if (g_sendFiles.open) {
+        bool send = telim::completion::drawSendFilesBox(ui, g_sendFiles);
+        if (send && !g_sendFiles.files.empty()) {
+            int64_t chatId = g_sendFiles.chatId;
+            telim::SendOptions opts;
+            opts.replyToMessageId = g_sendFiles.replyToId;
+            if (!g_mock) {
+                if (g_sendFiles.grouped && g_sendFiles.files.size() > 1) {
+                    g_api.sendAlbum(
+                        chatId,
+                        telim::completion::sendFilesAlbumItems(g_sendFiles),
+                        opts);
+                } else {
+                    for (const telim::completion::SendFileItem &f :
+                         g_sendFiles.files)
+                        g_api.sendFile(chatId, f.path,
+                                       g_sendFiles.caption, f.isPhoto, opts);
+                }
+            } else {
+                // Mock: one local message per file (photo or document
+                // text — the media itself cannot be produced offline).
+                for (const telim::completion::SendFileItem &f :
+                     g_sendFiles.files) {
+                    telim::data::Message m;
+                    m.id = nextMockMsgId();
+                    m.text = (f.isPhoto ? "Photo: " : "File: ") + f.name;
+                    if (g_sendFiles.caption[0] != '\0') {
+                        m.text += "\n";
+                        m.text += g_sendFiles.caption;
+                    }
+                    m.mine = true;
+                    m.date = (int64_t)std::time(nullptr);
+                    m.status = telim::data::Message::Status::Sent;
+                    m.replyToId = g_sendFiles.replyToId;
+                    g_session.addMessage(chatId, m);
+                }
+            }
+            cui_toast_ex(ui, "Sent", nullptr);
+        }
+    }
+    // Pin-message confirm box.
+    if (g_pinBox.open) {
+        int res = telim::completion::drawPinMessageBox(ui, g_pinBox);
+        if (res == 1) {
+            if (!g_mock)
+                g_api.pinChatMessage(g_pinBox.chatId, g_pinBox.messageId,
+                                     g_pinBox.disableNotification, false);
+            cui_toast_ex(ui, "Message pinned", nullptr);
         }
     }
     if (g_newChatBoxOpen) {
@@ -1782,32 +2119,107 @@ void drawOverlayBoxes(cui_ctx *ui) {
             g_newChatBoxOpen = false;
         }
     }
-    if (g_deleteConfirmOpen) {
-        bool mine = false;
-        if (const telim::data::Chat *c = g_session.chat(g_selectedChatId)) {
-            if (const telim::data::Message *m =
-                    telim::history::findMessageInWindow(
-                        *c, g_pendingDeleteMessageId))
-                mine = m->mine;
-        }
-        int res = telim::kit::confirmBox(
-            ui, "Delete message?",
-            mine ? "Delete this message for everyone?"
-                 : "Delete this message?",
-            "Delete", "Cancel", true, false, &g_deleteConfirmOpen);
-        if (res == 1 && g_pendingDeleteMessageId != 0) {
+    // Delete-message box (revoke choice). Live: deleteMessages with
+    // the chosen revoke flag. Mock: drop the message locally.
+    if (g_deleteBox.open) {
+        int res = telim::completion::drawDeleteMessageBox(ui, g_deleteBox);
+        if (res == 1 && g_deleteBox.messageId != 0) {
+            int64_t chatId = g_deleteBox.chatId;
+            int64_t msgId = g_deleteBox.messageId;
+            bool revoke = g_deleteBox.revoke;
             if (!g_mock) {
-                g_api.deleteMessages(g_selectedChatId,
-                                     {g_pendingDeleteMessageId}, mine);
-            } else if (g_session.chat(g_selectedChatId)) {
-                g_session.applyDeleteMessages(
-                    g_selectedChatId, {g_pendingDeleteMessageId});
+                g_api.deleteMessages(chatId, {msgId}, revoke);
+            } else if (g_session.chat(chatId)) {
+                g_session.applyDeleteMessages(chatId, {msgId});
             }
-            g_pendingDeleteMessageId = 0;
-            g_deleteConfirmOpen = false;
+        }
+    }
+    // Completion B — "New secret chat": pick a contact, then
+    // createNewSecretChat (td_api.tl:15041). The picked row id is the
+    // peer id: for a private chat the chat id IS the user id in
+    // TDLib, so it is passed straight through. The created chat is
+    // selected by applyUpdates once the response lands. Mock mode has
+    // no TDLib, so it seeds a local Pending secret chat instead —
+    // clearly labelled mock, never claimed as encrypted.
+    if (g_secretBoxOpen) {
+        telim::boxes::PeerListBoxOpts opts;
+        opts.title = "New secret chat";
+        opts.confirmLabel = "Start secret chat";
+        opts.mode = telim::boxes::PeerListMode::Single;
+        telim::boxes::PeerListBoxResult r = telim::boxes::drawPeerListBox(
+            ui, g_session, g_secretBoxState, opts);
+        if (r.confirmed && !r.selectedIds.empty()) {
+            int64_t userId = r.selectedIds[0];
+            // Secret chats are 1:1 with a person: createNewSecretChat
+            // takes a user id. Groups, channels, bots and Saved
+            // Messages cannot have one — TDLib would reject the call,
+            // so refuse here with a toast and keep the picker open.
+            const telim::data::Chat *picked = g_session.chat(userId);
+            if (!picked || picked->kind != "Chat") {
+                cui_toast_ex(ui,
+                             "Secret chats can only be started with a "
+                             "person, not a group or channel",
+                             nullptr);
+                // Picker stays open (g_secretBoxOpen untouched).
+            } else if (!g_mock) {
+                g_secretCreateExtra = g_td.createNewSecretChat(userId);
+                g_secretBoxOpen = false;
+            } else {
+                telim::data::Chat c;
+                c.id = -1000 - (int64_t)g_session.chats().size();
+                const telim::data::Chat *src = g_session.chat(userId);
+                c.title = src ? src->title : "Secret chat";
+                c.kind = "Secret";
+                c.secretChatId = (int32_t)(1000 + g_session.chats().size());
+                c.historyLoaded = true;
+                g_session.addChat(c);
+                telim::data::SecretChat sc;
+                sc.id = c.secretChatId;
+                sc.userId = userId;
+                sc.state = telim::data::SecretChatState::Pending;
+                sc.outbound = true;
+                g_session.setSecretChat(sc);
+                // Live mode selects the new chat via applyUpdates'
+                // pending-select (the create response carries our
+                // @extra). Mock mode has no updates, so select it
+                // directly — otherwise the picker closes but the old
+                // chat stays selected.
+                int sidx = findChatIndex(c.id);
+                if (sidx >= 0) {
+                    selectChat(sidx);
+                    g_fluid.singleShowChat = true;
+                }
+                cui_toast_ex(ui,
+                             "Mock secret chat (Pending — not encrypted)",
+                             nullptr);
+                g_secretBoxOpen = false;
+            }
+        } else if (r.cancelled) {
+            g_secretBoxOpen = false;
+        }
+    }
+    // Completion B — close secret chat (confirm first).
+    if (g_closeSecretConfirmOpen) {
+        int res = telim::kit::confirmBox(
+            ui, "Close secret chat?",
+            "Closing ends the secret chat. Its messages are gone on "
+            "this device.",
+            "Close secret chat", "Cancel", true, false,
+            &g_closeSecretConfirmOpen);
+        if (res == 1 && g_closeSecretChatId != 0) {
+            const telim::data::Chat *chat =
+                g_session.chat(g_closeSecretChatId);
+            if (chat && chat->isSecret()) {
+                if (!g_mock) {
+                    (void)g_td.closeSecretChat(chat->secretChatId);
+                }
+                g_session.closeSecretChatLocal(chat->secretChatId);
+            }
+            g_closeSecretChatId = 0;
+            g_closeSecretConfirmOpen = false;
         } else if (res == -1) {
-            g_pendingDeleteMessageId = 0;
-            g_deleteConfirmOpen = false;
+            g_closeSecretChatId = 0;
+            g_closeSecretConfirmOpen = false;
         }
     }
     // P2 media overlays: the media viewer (photo/video/audio/document)
@@ -2019,14 +2431,22 @@ void draw_chat_list(cui_ctx *ui, const FluidShell &shell) {
         if (cui_button_ex(ui, "Back to chats", &bbo))
             g_globalSearchActive = false;
         cui_box_end(ui);
+        int64_t pickedMessageId = 0;
         int64_t picked = telim::dialogs::drawGlobalSearchResults(
-            ui, telim::dialogs::globalSearchResults(), g_selectedChatId);
+            ui, telim::dialogs::globalSearchResults(), g_selectedChatId,
+            &pickedMessageId);
         if (picked != 0) {
             int idx = findChatIndex(picked);
             if (idx >= 0) {
                 selectChat(idx);
                 if (shell.singlePane) g_fluid.singleShowChat = true;
             }
+            // A message row jumps straight to the message in the chat
+            // (completion tranche: same jump as in-chat search).
+            if (pickedMessageId != 0)
+                telim::completion::requestJump(
+                    g_historyState.jumpToMessageId,
+                    g_historyState.highlightMessageId, pickedMessageId);
             g_globalSearchActive = false;
         }
         cui_box_end(ui);  // col
@@ -2123,9 +2543,18 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
          CUI_FILL);
     cui_box_end(ui);
     cui_button_opts bo{};
-    bo.tooltip = "Search in this chat (P2)";
-    if (cui_icon_button_ex(ui, CUI_ICON_SEARCH, &bo))
-        cui_toast_ex(ui, "Search in chat", nullptr);
+    bo.tooltip = "Search in this chat";
+    bo.selected = g_historyState.search.active;
+    if (cui_icon_button_ex(ui, CUI_ICON_SEARCH, &bo)) {
+        // Toggle the in-chat search bar (completion tranche). Closing
+        // clears the results + highlight; opening keeps the last query.
+        g_historyState.search.active = !g_historyState.search.active;
+        if (!g_historyState.search.active) {
+            g_historyState.search = telim::completion::ChatSearchState{};
+            g_historyState.highlightMessageId = 0;
+            g_historyState.jumpToMessageId = 0;
+        }
+    }
     bo.tooltip = "Voice call (P3)";
     if (cui_icon_button_ex(ui, CUI_ICON_PHONE, &bo))
         cui_toast_ex(ui, "Voice calls arrive in P3", nullptr);
@@ -2209,6 +2638,33 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
     cui_box_end(ui);  // hdr
     cui_separator(ui);
 
+    // Secret-chat banner (Completion B): the encryption state comes
+    // from the TDLib secretChat record only — "end-to-end encrypted"
+    // is shown ONLY when the state is Ready. Pending shows the wait,
+    // Closed shows closed, and a missing record shows unknown. Never
+    // faked.
+    if (chat.isSecret()) {
+        const telim::data::SecretChat *sc =
+            g_session.secretChat(chat.secretChatId);
+        std::string label =
+            sc ? telim::data::secretChatEncryptionLabel(*sc)
+               : "Secret chat — encryption state unknown";
+        if (sc && sc->state == telim::data::SecretChatState::Ready) {
+            std::string fp = telim::data::secretChatKeyFingerprint(*sc);
+            if (!fp.empty()) label += "  ·  key " + fp + "…";
+        }
+        cui_box strip{};
+        strip.width = CUI_FILL;
+        strip.height = CUI_PX(28);
+        strip.bg = CUI_COLOR_SURFACE;
+        strip.pad_x = 16;
+        strip.align = CUI_ALIGN_CENTER;
+        cui_row_begin(ui, &strip);
+        text(ui, label.c_str(), CUI_FONT_BODY, 12,
+             CUI_COLOR_TEXT_SECONDARY, false, CUI_FILL);
+        cui_box_end(ui);
+    }
+
     // Messages + composer (history/ module). The header above stays
     // here; the list, pinned bar, bubbles, keyboards and composer are
     // drawn by drawHistory, which returns the actions for main.cpp.
@@ -2224,8 +2680,114 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
     }
     g_historyState.connected =
         !g_mock && g_td.authState() == AuthState::Ready;
+    g_historyState.gifTab = &g_gifTab;
     telim::history::HistoryAction action = telim::history::drawHistory(
         ui, g_session, chat.id, g_historyState, g_api);
+    // GIF tab live drive (completion tranche): resolve the GIF search
+    // bot once (option -> searchPublicChat), then issue debounced
+    // inline queries for the picker search text. Mock mode seeds rows
+    // directly and never issues a request.
+    if (g_historyState.pickerOpen &&
+        g_historyState.picker.tab == telim::chathelpers::PickerTab::Gifs) {
+        if (g_mock) {
+            telim::completion::seedMockGifResults(g_gifTab);
+        } else {
+            if (g_gifTab.botUsername.empty())
+                g_gifTab.botUsername = g_session.optionString(
+                    "animation_search_bot_username");
+            if (g_gifTab.botUserId == 0 && !g_gifTab.botUsername.empty() &&
+                g_gifBotRequestExtra == 0) {
+                telim::Json req = telim::Json::makeObj();
+                req.set("@type", telim::Json::makeStr("searchPublicChat"));
+                req.set("username",
+                        telim::Json::makeStr(g_gifTab.botUsername));
+                g_gifBotRequestExtra = g_api.client().send(req);
+            }
+            std::string q = g_historyState.picker.search;
+            int64_t nowMs = (int64_t)std::chrono::duration_cast<
+                                std::chrono::milliseconds>(
+                                std::chrono::system_clock::now()
+                                    .time_since_epoch())
+                                .count();
+            if (telim::completion::gifSearchNeedsRequest(g_gifTab, q,
+                                                         nowMs)) {
+                telim::Json req =
+                    telim::completion::buildGifSearchRequest(g_gifTab, q, "");
+                if (!req.isObject() || req.tdType().empty()) {
+                    // Unresolved bot: no request (gifSearchNeedsRequest
+                    // already guards this; defensive only).
+                } else {
+                    g_gifTab.query.query = q;
+                    g_gifTab.query.chatId = chat.id;
+                    g_gifTab.query.loading = true;
+                    g_gifTab.pendingExtra = g_api.client().send(req);
+                }
+            }
+        }
+    }
+    // Composer send-options menu (completion tranche): silent send,
+    // schedule (opens the date picker with the draft), send-when-online.
+    if (action.sendMenuAction != 0) {
+        using telim::menu::MenuAction;
+        auto sendAct = static_cast<MenuAction>(action.sendMenuAction);
+        if (sendAct == MenuAction::kSendSilent) {
+            if (g_historyState.draftBuf[0] != '\0') {
+                telim::SendOptions opts;
+                opts.disableNotification = true;
+                sendTextOrMock(chat.id, g_historyState.draftBuf,
+                               g_historyState.replyToId, opts);
+                telim::history::clearDraftForChat(g_session, chat.id,
+                                                  g_historyState);
+                g_historyState.replyToId = 0;
+            }
+        } else if (sendAct == MenuAction::kSendWhenOnline) {
+            if (g_historyState.draftBuf[0] != '\0') {
+                telim::SendOptions opts;
+                opts.sendWhenOnline = true;
+                sendTextOrMock(chat.id, g_historyState.draftBuf,
+                               g_historyState.replyToId, opts);
+                telim::history::clearDraftForChat(g_session, chat.id,
+                                                  g_historyState);
+                g_historyState.replyToId = 0;
+            }
+        } else if (sendAct == MenuAction::kSchedule) {
+            if (g_historyState.draftBuf[0] != '\0') {
+                g_schedulePicker =
+                    telim::completion::SchedulePickerState{};
+                g_schedulePicker.open = true;
+                g_schedulePicker.chatId = chat.id;
+                g_schedulePicker.text = g_historyState.draftBuf;
+                g_schedulePicker.replyToId = g_historyState.replyToId;
+            } else {
+                cui_toast_ex(ui, "Type a message to schedule", nullptr);
+            }
+        }
+    }
+    // Attach button: open the send-files box for this chat.
+    if (action.attachRequested) {
+        g_sendFiles = telim::completion::SendFilesState{};
+        g_sendFiles.open = true;
+        g_sendFiles.chatId = chat.id;
+        g_sendFiles.replyToId = g_historyState.replyToId;
+    }
+    // GIF-tab pick: send the inline result (live) or a local echo
+    // (mock — the GIF itself cannot be produced offline).
+    if (action.gifChosen) {
+        if (!g_mock) {
+            telim::Json req =
+                telim::inline_bots::buildSendInlineQueryResultMessage(
+                    chat.id, action.gifQueryId, action.gifResultId, false);
+            (void)g_api.client().send(req);
+        } else {
+            telim::data::Message m;
+            m.id = nextMockMsgId();
+            m.text = "GIF";
+            m.mine = true;
+            m.date = (int64_t)std::time(nullptr);
+            m.status = telim::data::Message::Status::Sent;
+            g_session.addMessage(chat.id, m);
+        }
+    }
     if (!action.sendText.empty()) {
         if (action.sendIsEdit) {
             if (!g_mock) {
@@ -2665,8 +3227,14 @@ void draw_password_screen(cui_ctx *ui) {
     if (!g_passwordRecoveryMode) {
         text(ui, "Enter your Telegram password.", CUI_FONT_BODY, 13,
              CUI_COLOR_TEXT_SECONDARY, false, CUI_FILL);
-        // No hint line: TDLib's auth state does not carry the password
-        // hint (it needs getPasswordState — P2).
+        // Password hint (Completion B): authorizationStateWaitPassword
+        // carries password_hint (td_api.tl:267). Shown when TDLib sent
+        // one; the earlier claim in this file that the auth state has
+        // no hint was wrong.
+        std::string hint = g_td.passwordHint();
+        if (!hint.empty())
+            text(ui, ("Hint: " + hint).c_str(), CUI_FONT_BODY, 13,
+                 CUI_COLOR_TEXT_SECONDARY, false, CUI_FILL);
         telim::kit::FieldOpts po{};
         po.placeholder = "Password";
         po.password = true;
@@ -2730,12 +3298,18 @@ void draw_registration_screen(cui_ctx *ui, const telim::TermsInfo &terms) {
     telim::kit::FieldOpts lo{};
     lo.placeholder = "Last name (optional)";
     telim::kit::field(ui, "last-name", g_lastName, sizeof g_lastName, lo);
-    // Profile photo: chosen after login via setProfilePhoto (P2); the
-    // sign-up photo button is not faked here.
+    // Profile photo (Completion B): setProfilePhoto needs an
+    // authorized client, so the photo is chosen right after the
+    // account is created — Settings → My Account → Set profile photo.
+    // A toast at the first Ready reminds the user (see frame()).
+    text(ui, "You can set a profile photo right after creating your "
+             "account (Settings → My Account).",
+         CUI_FONT_BODY, 12, CUI_COLOR_TEXT_SECONDARY, false, CUI_FILL);
     if (draw_button(ui, "Create account", true) && g_firstName[0] != '\0') {
         if (!terms.text.empty() && !g_termsAgreed) {
             g_termsOpen = true;
         } else {
+            g_justRegistered = true;
             g_td.registerUser(g_firstName, g_lastName);
         }
     }
@@ -2898,6 +3472,8 @@ void draw_info_panes(cui_ctx *ui) {
 // IV reader, export panel, inline results panel and passkeys page,
 // which are gated here on the TELIM_DEBUG_* open flags. Drawn on
 // every frame branch, like draw_settings/draw_info_panes.
+void draw_accounts_panel(cui_ctx *ui);  // defined below (before frame())
+
 void draw_features(cui_ctx *ui) {
     // Calls: panels guard on their own state (Idle / show* flags).
     telim::calls::drawGroupCallTopBar(ui, g_callsState, g_session, g_td,
@@ -2986,6 +3562,11 @@ void draw_features(cui_ctx *ui) {
     telim::newsui::drawNewsInterests(ui, g_news, g_newsUi, g_mock);
     telim::newsui::drawNewsSources(ui, g_news, g_newsUi, g_mock);
     telim::newsui::drawNewsHiddenChannels(ui, g_news, g_newsUi, g_mock);
+    // Completion C: live-stream viewer panel (mock/local playback
+    // through the StreamPlayer; live transport honestly unavailable).
+    if (g_liveStream.open)
+        telim::ui::livestream::drawLiveStreamPanel(ui, g_liveStream,
+                                                   g_livePlayer, &g_audio);
     // News runtime pump (debounced saves, read-mark send/retry,
     // batched events, metrics flush) — once a second is enough; all
     // deadlines are second-granular. No transport exists yet, so live
@@ -2999,6 +3580,9 @@ void draw_features(cui_ctx *ui) {
                                     g_mock);
         }
     }
+    // Accounts panel (Completion B): drawn here so it renders on every
+    // frame path (mock, locked, live), like the other feature dialogs.
+    if (g_accountsOpen) draw_accounts_panel(ui);
 }
 
 // ---------------------------------------------------------------- frame
@@ -3019,6 +3603,11 @@ void activateMenuRow(cui_ctx *ui, const std::string &id) {
         cui_toast_ex(ui, "Saved Messages is empty", nullptr);
     } else if (id == "settings") {
         g_fluid.settingsOpen = true;
+    } else if (id == "accounts") {
+        g_accountsOpen = true;
+    } else if (id == "new-secret") {
+        g_secretBoxState = telim::boxes::PeerListBoxState{};
+        g_secretBoxOpen = true;
     } else if (id == "wallet") {
         telim::walletui::openWalletPanel(g_walletState, g_mock);
     } else if (id == "news") {
@@ -3031,6 +3620,22 @@ void activateMenuRow(cui_ctx *ui, const std::string &id) {
         } else {
             cui_toast_ex(ui, "News needs the custom MTProto transport (P3)",
                          nullptr);
+        }
+    } else if (id == "live-stream") {
+        // Completion C: live-stream viewer. Mock mode plays the demo
+        // video as a labelled MOCK stream; live mode opens the panel
+        // with the transport honestly unavailable (no segment fetcher
+        // yet) — it never pretends to play live video.
+        if (g_mock && !g_fixturesDir.empty()) {
+            g_liveStream.openMock("Demo live stream", "Telegram News",
+                                  g_fixturesDir + "/video.mp4", 3.0);
+            g_liveStream.addChatMessage(
+                {"Alice", "Hello from the mock chat!", 0, false});
+        } else if (g_mock) {
+            cui_toast_ex(ui, "No demo media available for the live stream",
+                         nullptr);
+        } else {
+            g_liveStream.openLive(0, "Live stream", "");
         }
     } else if (id == "night-mode") {
         g_fluid.dark = !g_fluid.dark;
@@ -3061,7 +3666,11 @@ void handleTrayAction(cui_ctx *ui, const telim::tray::Action &a) {
             g_shell.toggleNotifications();
             break;
         case ActionKind::ActivateAccount:
-            // Single account in this tranche: just re-show the window.
+            // Tray per-account entry (main-session.md §5.1): switch the
+            // active account — the client restarts on that account's
+            // data dir and the chat list reloads. Also re-shows the
+            // window (a tray click means the user wants to see it).
+            if (!a.accountId.empty()) switchAccount(a.accountId);
             cui_app_restore(nullptr);
             g_windowVisible = true;
             break;
@@ -3079,10 +3688,16 @@ void updateWindowTitle() {
         active = c.title;
         chatUnread = c.unread;
     }
-    // Account name is not fetched yet (P2 profiles); single account.
+    // Multi-account (Completion B): the active account's label (the
+    // logged-in user's name, synced in frame()) and whether more than
+    // one account is registered.
+    std::string accountName;
+    if (const telim::accounts::Account *acc = g_accounts.active())
+        accountName = acc->label;
+    bool multiAccount = g_accounts.accounts().size() > 1;
     std::string title = telim::shell::windowTitle(
-        active, chatUnread, "", false, unreadForFilter(fluid::ChatFilter::All),
-        g_shell.locked());
+        active, chatUnread, accountName, multiAccount,
+        unreadForFilter(fluid::ChatFilter::All), g_shell.locked());
     if (title != g_lastTitle) {
         g_lastTitle = title;
         cui_app_set_title(nullptr, title.c_str());
@@ -3233,6 +3848,93 @@ void draw_terms_lock(cui_ctx *ui) {
     else if (r == -1) g_termsDeclineOpen = true;  // "Decline" (cancel button)
 }
 
+// ------------------------------------------------- accounts panel (Completion B)
+// Lists the registered accounts, switches the active one (the client
+// restarts on that account's data dir), adds a new one (login flow for
+// a fresh dir) and removes one. Removing deletes the LOCAL data dir
+// only — the server-side session is ended via Settings → Active
+// sessions → Terminate, or expires on its own; the toast says so.
+//
+// The panel is a cui_dialog_begin overlay (like kit::confirmBox). It
+// must NOT use draw_centered_card: that helper is a flow child with
+// CUI_FILL height, so drawn at the end of the frame it only gets the
+// leftover strip below the body and appears as a cut-off bottom band
+// (the same trap the photo editor hit — see handleEditorOverlay).
+void draw_accounts_panel(cui_ctx *ui) {
+    if (!g_accountsOpen) return;
+    cui_dialog_opts do_{};
+    do_.width = 440;
+    if (!cui_dialog_begin(ui, "Accounts", &g_accountsOpen, &do_)) {
+        g_accountsOpen = false;
+        return;
+    }
+    text(ui,
+         "Each account has its own Telegram session (its own TDLib "
+         "data directory). Switching reloads the chat list for that "
+         "account. Limit: 3 accounts (6 with Premium).",
+         CUI_FONT_BODY, 13, CUI_COLOR_TEXT_SECONDARY, false, CUI_FILL);
+    for (const telim::accounts::Account &acc : g_accounts.accounts()) {
+        bool active = acc.id == g_accounts.activeId();
+        std::string label = acc.label.empty() ? acc.id : acc.label;
+        if (active) {
+            text(ui, ("Active: " + label).c_str(), CUI_FONT_BODY, 13,
+                 CUI_COLOR_TEXT_SECONDARY, false, CUI_FILL);
+        } else {
+            if (draw_button(ui, ("Switch to " + label).c_str(), false)) {
+                switchAccount(acc.id);
+                g_accountsOpen = false;
+            }
+            // Remove is destructive: first tap arms it, second confirms.
+            if (g_pendingRemoveAccountId == acc.id) {
+                if (draw_button(ui,
+                                ("Confirm remove " + label + "?").c_str(),
+                                false)) {
+                    std::string dir;
+                    if (g_accounts.remove(acc.id, &dir)) {
+                        std::error_code ec;
+                        std::filesystem::remove_all(dir, ec);
+                        cui_toast_ex(
+                            ui,
+                            "Account removed (local data deleted). The "
+                            "server-side session can be ended in "
+                            "Settings → Active sessions.",
+                            nullptr);
+                    }
+                    g_pendingRemoveAccountId.clear();
+                }
+            } else if (draw_button(ui, ("Remove " + label).c_str(),
+                                   false)) {
+                g_pendingRemoveAccountId = acc.id;
+            }
+        }
+    }
+    if (g_accounts.canAdd(g_session.isPremium())) {
+        if (draw_button(ui, "Add account", true)) {
+            const telim::accounts::Account *acc =
+                g_accounts.add("", g_session.isPremium());
+            if (acc) {
+                g_accountsOpen = false;
+                if (g_mock) {
+                    // Mock mode: reseed under the new account.
+                    clearLiveState();
+                    g_selected = 0;
+                    g_selectedChatId = 0;
+                    seedMockData();
+                } else if (g_creds.present) {
+                    startClientForAccount(*acc);
+                }
+                // Without credentials yet, the new account's dir is
+                // used when login starts.
+            }
+        }
+    } else {
+        text(ui, "Account limit reached (3, or 6 with Premium).",
+             CUI_FONT_BODY, 12, CUI_COLOR_TEXT_SECONDARY, false, CUI_FILL);
+    }
+    if (draw_button(ui, "Close", false)) g_accountsOpen = false;
+    cui_dialog_end(ui);
+}
+
 void frame(cui_ctx *ui, void *) {
     fluid::fluid_apply_theme(ui, g_fluid.dark);
     cui_set_reduced_motion(ui, g_fluid.reducedMotion);
@@ -3270,11 +3972,42 @@ void frame(cui_ctx *ui, void *) {
                 g_trayStarted = true;
             }
         }
+        // MPRIS service (Completion B): start once. When the session
+        // bus is missing it fails gracefully (disabled, one stderr
+        // line) and the app carries on — see mpris.h.
+        if (!g_mprisStarted) {
+            g_mprisStarted = true;
+            if (!g_mpris.start(g_audio))
+                std::fprintf(stderr, "telim: MPRIS disabled: %s\n",
+                             g_mpris.lastError().c_str());
+        }
     }
 
     // Tray actions (show/hide/quit/menu rows) arrive on the tray thread.
     for (const telim::tray::Action &a : g_tray.pollActions())
         handleTrayAction(ui, a);
+
+    // Settings → My Account → "Add account" raises this flag during
+    // drawSettings; consume it here (one frame later) and open the
+    // accounts panel.
+    if (g_settingsUi.accountsRequested) {
+        g_settingsUi.accountsRequested = false;
+        g_accountsOpen = true;
+    }
+    // MPRIS (Completion B): dispatch pending bus messages + emit
+    // property changes. Quit/Raise from a media client act like the
+    // tray actions. pump() is a no-op while the service is disabled.
+    if (g_mprisStarted) {
+        g_mpris.pump();
+        if (g_mpris.takeQuitRequested()) {
+            g_td.stop();
+            std::exit(0);
+        }
+        if (g_mpris.takeRaiseRequested()) {
+            cui_app_restore(nullptr);
+            g_windowVisible = true;
+        }
+    }
 
     cui_vec2 vp = cui_viewport_size(ui);
     // Persist the window geometry when the viewport changes (resizes and
@@ -3356,7 +4089,12 @@ void frame(cui_ctx *ui, void *) {
         telim::Credentials creds = telim::readCredentials();
         if (creds.present) {
             g_creds = creds;
-            g_td.start(creds, telim::defaultDataDir());
+            // Multi-account (Completion B): start on the ACTIVE
+            // account's own data dir (adoptLegacyDir registered the
+            // pre-multi-account dir as the first account).
+            const telim::accounts::Account *acc = g_accounts.active();
+            g_td.start(creds, acc ? acc->dataDir
+                                  : telim::defaultDataDir());
         }
     }
 
@@ -3419,6 +4157,16 @@ void frame(cui_ctx *ui, void *) {
             g_session.clear();
             g_selected = 0;
             g_selectedChatId = 0;
+            // Sign-up profile photo (Completion B): the account was
+            // just created in this run — remind once that the photo
+            // is set in Settings → My Account.
+            if (g_justRegistered) {
+                g_justRegistered = false;
+                cui_toast_ex(ui,
+                             "Account created — set a profile photo in "
+                             "Settings → My Account",
+                             nullptr);
+            }
         }
         g_wasReady = true;
         if (!g_chatsRequested) {
@@ -3426,6 +4174,19 @@ void frame(cui_ctx *ui, void *) {
             g_api.requestChats();
         }
         if (g_shell.autoLockDue()) g_shell.lock();
+        // Multi-account (Completion B): keep the active account's
+        // label in sync with the logged-in user (the tray menu and
+        // window title show it). updateUser arrives asynchronously;
+        // the label is set once, when the peer is known.
+        if (const telim::accounts::Account *acc = g_accounts.active()) {
+            if (acc->label.empty()) {
+                if (const telim::data::Peer *me =
+                        g_session.peer(g_session.myUserId())) {
+                    if (!me->name.empty())
+                        g_accounts.updateLabel(acc->id, me->name);
+                }
+            }
+        }
         updateWindowTitle();
         // Tray badge + menu snapshot (main thread pushes, tray reads).
         g_tray.setUnread(unreadForFilter(fluid::ChatFilter::All));
@@ -3433,6 +4194,12 @@ void frame(cui_ctx *ui, void *) {
         ms.windowVisible = g_windowVisible;
         ms.locked = g_shell.locked();
         ms.notificationsOn = g_shell.notificationsOn();
+        if (g_accounts.accounts().size() > 1) {
+            for (const telim::accounts::Account &acc :
+                 g_accounts.accounts())
+                ms.accounts.push_back(telim::tray::AccountEntry{
+                    acc.id, acc.label.empty() ? acc.id : acc.label});
+        }
         g_tray.setMenu(ms);
         draw_chat_layout(ui, shell);
         draw_connecting_strip(ui);
@@ -3475,6 +4242,23 @@ int main(int argc, char **argv) {
     g_fluid.load();
     g_shell.load();
     g_settingsStore.load();
+    // Multi-account (Completion B): the registry lives in
+    // ~/.config/telim/accounts.json. The account base dir is the
+    // parent of the TDLib data dir, so a throwaway TELIM_DATA_DIR
+    // keeps its accounts next to it instead of in the real home dir.
+    // A first run with an existing single-account dir adopts it in
+    // place as the first account (no data moved).
+    {
+        std::string dataDir = telim::defaultDataDir();
+        while (!dataDir.empty() && dataDir.back() == '/')
+            dataDir.pop_back();
+        std::string base = dataDir.substr(0, dataDir.find_last_of('/'));
+        if (base.empty()) base = dataDir;
+        g_accounts = telim::accounts::AccountManager("", base);
+    }
+    g_accounts.load();
+    if (g_accounts.accounts().empty())
+        g_accounts.adoptLegacyDir(telim::defaultDataDir());
     // Mock dev override: TELIM_LOGIN_SCREEN=qr|phone|code|code-sms|email|
     // password|registration renders that login screen with fake data.
     if (const char *ls = std::getenv("TELIM_LOGIN_SCREEN"))
@@ -3555,6 +4339,19 @@ int main(int argc, char **argv) {
                       sizeof(g_settingsUi.searchBuf), "%s", ss);
         g_settingsUi.searchQuery = ss;
     }
+    // Completion B dev override: TELIM_DEBUG_ACCOUNTS=1 opens the
+    // accounts panel at startup (mock-mode screenshots).
+    if (const char *da = std::getenv("TELIM_DEBUG_ACCOUNTS")) {
+        if (std::atoi(da) != 0) g_accountsOpen = true;
+    }
+    // Completion B dev override: TELIM_DEBUG_SECRET=1 opens the "New
+    // secret chat" contact picker at startup (mock-mode screenshots).
+    if (const char *dsec = std::getenv("TELIM_DEBUG_SECRET")) {
+        if (std::atoi(dsec) != 0) {
+            g_secretBoxState = telim::boxes::PeerListBoxState{};
+            g_secretBoxOpen = true;
+        }
+    }
     if (const char *dp = std::getenv("TELIM_DEBUG_PROFILE")) {
         int idx = std::atoi(dp);
         if (idx >= 0 && idx < (int)g_session.chats().size())
@@ -3608,6 +4405,20 @@ int main(int argc, char **argv) {
         }
         g_callsState.showHistory = true;
     }
+    // Completion C dev override (mock mode): TELIM_DEBUG_LIVESTREAM=1
+    // opens the live-stream viewer on the demo video as a labelled
+    // MOCK stream.
+    if (std::getenv("TELIM_DEBUG_LIVESTREAM") && !g_fixturesDir.empty()) {
+        g_liveStream.openMock("Demo live stream", "Telegram News",
+                              g_fixturesDir + "/video.mp4", 3.0);
+        g_liveStream.addChatMessage(
+            {"Alice", "Hello from the mock chat!", 0, false});
+    }
+    // Completion C dev override (mock mode): TELIM_DEBUG_VIDEO_EDITOR=1
+    // opens the video editor on the demo clip, so the video/audio
+    // timelines can be exercised without a live chat.
+    if (std::getenv("TELIM_DEBUG_VIDEO_EDITOR") && !g_fixturesDir.empty())
+        openEditorForPath(g_fixturesDir + "/video.mp4");
     // TELIM_DEBUG_PASSKEYS=1 seeds mock passkeys and opens the
     // Passkeys page.
     if (std::getenv("TELIM_DEBUG_PASSKEYS")) {
@@ -3766,6 +4577,69 @@ int main(int argc, char **argv) {
         telim::walletui::openWalletDebug(g_walletState, dw);
     if (telim::newsui::newsDebugEnvSet())
         telim::newsui::applyNewsDebugTrigger(g_news, g_newsUi);
+    // Completion tranche dev override (mock mode only):
+    // TELIM_DEBUG_COMPLETION=search|react|schedule|mute|sendfiles|
+    // share|pin|delete|gif|masks opens that new UI at startup so it
+    // can be screenshotted without a network. The boxes target
+    // Alice's chat (TELIM_DEBUG_CHAT=1, id -2); search prefills query
+    // "you" with its window results selected.
+    if (g_mock) {
+        if (const char *dc = std::getenv("TELIM_DEBUG_COMPLETION")) {
+            std::string v = dc;
+            const int64_t alice = -2;
+            if (v == "search") {
+                g_historyState.search.active = true;
+                std::strncpy(g_historyState.search.query, "you",
+                             sizeof g_historyState.search.query - 1);
+                g_historyState.searchChatId = alice;
+                if (const telim::data::Chat *c = g_session.chat(alice)) {
+                    g_historyState.search.results =
+                        telim::completion::searchInWindow(*c, "you");
+                    g_historyState.search.selected = 0;
+                    g_historyState.highlightMessageId =
+                        telim::completion::searchCurrentMessageId(
+                            g_historyState.search);
+                }
+            } else if (v == "react") {
+                g_reactPicker.open = true;
+                g_reactPicker.chatId = alice;
+                g_reactPicker.messageId = 2;
+            } else if (v == "schedule") {
+                g_schedulePicker.open = true;
+                g_schedulePicker.preset =
+                    telim::completion::SchedulePreset::TomorrowMorning;
+                g_schedulePicker.text = "Scheduled hello";
+            } else if (v == "mute") {
+                g_mutePicker.open = true;
+                g_mutePicker.chatId = alice;
+            } else if (v == "sendfiles") {
+                g_sendFiles.open = true;
+                g_sendFiles.chatId = alice;
+                telim::completion::sendFilesAdd(g_sendFiles,
+                                                "/tmp/shot-photo.jpg");
+                telim::completion::sendFilesAdd(g_sendFiles,
+                                                "/tmp/shot-doc.pdf");
+            } else if (v == "share") {
+                g_shareBox.open = true;
+                g_shareBox.fromChatId = alice;
+                g_shareBox.messageId = 2;
+            } else if (v == "pin") {
+                g_pinBox.open = true;
+                g_pinBox.chatId = alice;
+                g_pinBox.messageId = 2;
+            } else if (v == "delete") {
+                g_deleteBox.open = true;
+                g_deleteBox.chatId = alice;
+                g_deleteBox.messageId = 3;
+                g_deleteBox.mine = true;
+            } else if (v == "gif" || v == "masks") {
+                g_historyState.pickerOpen = true;
+                g_historyState.picker.tab =
+                    v == "gif" ? telim::chathelpers::PickerTab::Gifs
+                               : telim::chathelpers::PickerTab::Masks;
+            }
+        }
+    }
     cui_app_desc desc{};
     desc.title = "Telim";
     desc.width = 1440;   // Fluid reference size

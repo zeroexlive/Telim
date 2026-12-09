@@ -157,6 +157,9 @@ void loadItem(cui_ctx *ui, ViewerState &st, media::AudioEngine &audio,
     st.view = cui_image_view{};
     st.flippedH = st.flippedV = false;
     st.waveProgress = 0;
+    // A new item means a new OCR result: reset the recognition state
+    // (a stale result must never be shown for a different photo).
+    st.ocr = media::OcrState{};
     destroyTexture(ui, st);
     st.player.reset();
     if (st.item.kind == "photo" || st.item.kind == "sticker") {
@@ -426,6 +429,16 @@ bool drawMediaViewer(cui_ctx *ui, ViewerState &st, media::AudioEngine &audio,
         st.item.isLocal && st.onEdit) {
         if (button(ui, "Edit")) st.onEdit(st.item);
     }
+    // OCR (media.md §2.12): recognise text in the photo. Runs the
+    // platform engine (tesseract when installed); when no engine
+    // exists the panel says so honestly instead of faking text.
+    if ((st.item.kind == "photo" || st.item.kind == "sticker") &&
+        st.item.isLocal) {
+        if (button(ui, "Recognise text")) {
+            media::startOcr(st.ocr, st.item.path);
+            st.ocr.panelOpen = true;
+        }
+    }
     {
         cui_menu_opts mo{};
         if (cui_menu_begin(ui, "⋯", &mo)) {
@@ -523,6 +536,9 @@ bool drawMediaViewer(cui_ctx *ui, ViewerState &st, media::AudioEngine &audio,
     if (cui_key_pressed(ui, CUI_KEY_RIGHT)) stepAlbum(st, 1, ui, audio, api);
     if (cui_key_pressed(ui, CUI_KEY_SPACE) && st.player)
         st.player->togglePlay();
+
+    // OCR result panel (drawn over the viewer while open).
+    if (st.ocr.panelOpen) media::drawOcrPanel(ui, st.ocr);
 
     cui_dialog_end(ui);
     if (!open) {

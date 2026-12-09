@@ -70,10 +70,14 @@ target_sources(telim PRIVATE
                src/media/ffmpeg_util.cpp
                src/media/streaming.cpp
                src/media/audio.cpp
+               src/media/ocr.cpp
+               src/media/demo_media.cpp
                src/ui/media_viewer.cpp
                src/ui/stories.cpp
                src/ui/player_bar.cpp
-               src/ui/editor.cpp)
+               src/ui/editor.cpp
+               src/ui/editor_timelines.cpp
+               src/ui/live_stream.cpp)
 target_include_directories(telim PRIVATE
                            ${FFMPEG_INCLUDE_DIRS} ${PULSE_INCLUDE_DIRS})
 target_link_libraries(telim PRIVATE ${FFMPEG_LIBRARIES} ${PULSE_LIBRARIES})
@@ -83,6 +87,7 @@ target_sources(telim PRIVATE
                src/ui/dialogs.cpp
                src/ui/history.cpp
                src/ui/chat_helpers.cpp
+               src/ui/completion.cpp
                src/ui/menu.cpp
                src/ui/boxes/peer_list_box.cpp)
 
@@ -94,6 +99,14 @@ target_sources(telim PRIVATE
                src/ui/settings.cpp
                src/ui/info.cpp
                src/ui/info_stats.cpp)
+
+# Completion B tranche (secret chats, multi-account, close-to-tray
+# setting, password hint, profile photo, MPRIS). The MPRIS service
+# speaks the D-Bus wire protocol directly (no libdbus dependency).
+target_sources(telim PRIVATE
+               src/data/accounts.cpp
+               src/data/secret_chat.cpp
+               src/media/mpris.cpp)
 
 # Features tranche (calls, inline bots, tgw, Passport, payments, IV,
 # export, statistics, WebAuthn). The statistics screens extend the
@@ -131,7 +144,7 @@ target_sources(telim PRIVATE
 include(CTest)
 if(BUILD_TESTING)
     add_executable(test_foundation tests/test_foundation.cpp
-                   src/data/model.cpp src/data/profile.cpp
+                   src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
                    src/api/managers.cpp
                    src/apiwrap/api_wrap.cpp src/tdlib_client.cpp)
     target_include_directories(test_foundation PRIVATE src)
@@ -161,7 +174,9 @@ if(BUILD_TESTING)
     add_executable(test_dialogs_history tests/test_dialogs_history.cpp
                    src/ui/dialogs.cpp src/ui/history.cpp
                    src/ui/menu.cpp src/ui/chat_helpers.cpp
-                   src/data/model.cpp src/data/profile.cpp
+                   src/ui/completion.cpp src/ui/inline_bots.cpp
+                   src/ui/boxes/peer_list_box.cpp
+                   src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
                    src/apiwrap/api_wrap.cpp
                    src/api/managers.cpp src/tdlib_client.cpp
                    src/ui/fluid/widgets.cpp src/ui/fluid/theme.cpp
@@ -173,7 +188,7 @@ if(BUILD_TESTING)
 
     add_executable(test_chat_helpers_boxes
                    tests/test_chat_helpers_boxes.cpp
-                   src/data/model.cpp src/tdlib_client.cpp
+                   src/data/model.cpp src/data/secret_chat.cpp src/tdlib_client.cpp
                    src/ui/chat_helpers.cpp src/ui/menu.cpp
                    src/ui/boxes/peer_list_box.cpp)
     target_include_directories(test_chat_helpers_boxes PRIVATE src)
@@ -203,21 +218,24 @@ if(BUILD_TESTING)
     target_link_libraries(test_ffmpeg PRIVATE ${FFMPEG_LIBRARIES})
     add_test(NAME ffmpeg COMMAND test_ffmpeg)
 
-    add_executable(test_editor tests/test_editor.cpp src/ui/editor.cpp)
-    target_include_directories(test_editor PRIVATE src)
+    add_executable(test_editor tests/test_editor.cpp src/ui/editor.cpp
+                   src/ui/editor_timelines.cpp src/media/ffmpeg_util.cpp)
+    target_include_directories(test_editor PRIVATE src
+                               ${FFMPEG_INCLUDE_DIRS})
     target_compile_options(test_editor PRIVATE -Wall -Wextra)
-    target_link_libraries(test_editor PRIVATE cui::cui)
+    target_link_libraries(test_editor PRIVATE cui::cui ${FFMPEG_LIBRARIES})
     add_test(NAME editor COMMAND test_editor)
 
     # Profiles + settings tranche: settings index/deep links, store
     # round-trip, member lists, statistics parse + XLSX export,
     # archive-band count, edit-draft stash. No display needed.
     add_executable(test_profiles_settings tests/test_profiles_settings.cpp
-                   src/data/model.cpp src/data/profile.cpp
+                   src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
                    src/data/settings_store.cpp src/ui/settings.cpp
                    src/ui/info_stats.cpp src/ui/history.cpp
                    src/ui/dialogs.cpp src/ui/shell.cpp src/ui/menu.cpp
-                   src/ui/chat_helpers.cpp
+                   src/ui/chat_helpers.cpp src/ui/completion.cpp
+                   src/ui/inline_bots.cpp src/ui/boxes/peer_list_box.cpp
                    src/api/managers.cpp src/apiwrap/api_wrap.cpp
                    src/tdlib_client.cpp src/ui/fluid/widgets.cpp
                    src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp
@@ -234,7 +252,7 @@ if(BUILD_TESTING)
     # results, tgw bridge, Passport/Payment forms, IV page model, export
     # formatting, statistics aggregation. No display needed.
     add_executable(test_calls tests/test_calls.cpp
-                   src/ui/calls.cpp src/data/model.cpp src/tdlib_client.cpp)
+                   src/ui/calls.cpp src/data/model.cpp src/data/secret_chat.cpp src/tdlib_client.cpp)
     target_include_directories(test_calls PRIVATE src)
     target_compile_options(test_calls PRIVATE -Wall -Wextra)
     target_link_libraries(test_calls PRIVATE cui::cui)
@@ -244,7 +262,7 @@ if(BUILD_TESTING)
     add_test(NAME calls COMMAND test_calls)
 
     add_executable(test_webauthn tests/test_webauthn.cpp
-                   src/ui/webauthn.cpp src/data/model.cpp
+                   src/ui/webauthn.cpp src/data/model.cpp src/data/secret_chat.cpp
                    src/tdlib_client.cpp)
     target_include_directories(test_webauthn PRIVATE src)
     target_compile_options(test_webauthn PRIVATE -Wall -Wextra)
@@ -255,7 +273,7 @@ if(BUILD_TESTING)
     add_test(NAME webauthn COMMAND test_webauthn)
 
     add_executable(test_inline_bots tests/test_inline_bots.cpp
-                   src/ui/inline_bots.cpp src/data/model.cpp
+                   src/ui/inline_bots.cpp src/data/model.cpp src/data/secret_chat.cpp
                    src/tdlib_client.cpp)
     target_include_directories(test_inline_bots PRIVATE src)
     target_compile_options(test_inline_bots PRIVATE -Wall -Wextra)
@@ -266,7 +284,7 @@ if(BUILD_TESTING)
     add_test(NAME inline_bots COMMAND test_inline_bots)
 
     add_executable(test_tgw tests/test_tgw.cpp
-                   src/ui/tgw.cpp src/data/model.cpp src/tdlib_client.cpp)
+                   src/ui/tgw.cpp src/data/model.cpp src/data/secret_chat.cpp src/tdlib_client.cpp)
     target_include_directories(test_tgw PRIVATE src)
     target_compile_options(test_tgw PRIVATE -Wall -Wextra)
     target_link_libraries(test_tgw PRIVATE cui::cui)
@@ -276,7 +294,7 @@ if(BUILD_TESTING)
     add_test(NAME tgw COMMAND test_tgw)
 
     add_executable(test_passport tests/test_passport.cpp
-                   src/ui/passport.cpp src/data/model.cpp
+                   src/ui/passport.cpp src/data/model.cpp src/data/secret_chat.cpp
                    src/tdlib_client.cpp)
     target_include_directories(test_passport PRIVATE src)
     target_compile_options(test_passport PRIVATE -Wall -Wextra)
@@ -287,7 +305,7 @@ if(BUILD_TESTING)
     add_test(NAME passport COMMAND test_passport)
 
     add_executable(test_payments tests/test_payments.cpp
-                   src/ui/payments.cpp src/data/model.cpp
+                   src/ui/payments.cpp src/data/model.cpp src/data/secret_chat.cpp
                    src/tdlib_client.cpp)
     target_include_directories(test_payments PRIVATE src)
     target_compile_options(test_payments PRIVATE -Wall -Wextra)
@@ -318,11 +336,12 @@ if(BUILD_TESTING)
     add_test(NAME export COMMAND test_export)
 
     add_executable(test_statistics tests/test_statistics.cpp
-                   src/data/model.cpp src/data/profile.cpp
+                   src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
                    src/data/settings_store.cpp src/ui/settings.cpp
                    src/ui/info_stats.cpp src/ui/history.cpp
                    src/ui/dialogs.cpp src/ui/shell.cpp src/ui/menu.cpp
-                   src/ui/chat_helpers.cpp
+                   src/ui/chat_helpers.cpp src/ui/completion.cpp
+                   src/ui/inline_bots.cpp src/ui/boxes/peer_list_box.cpp
                    src/api/managers.cpp src/apiwrap/api_wrap.cpp
                    src/tdlib_client.cpp src/ui/fluid/widgets.cpp
                    src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp
@@ -357,4 +376,55 @@ if(BUILD_TESTING)
     target_compile_options(test_news PRIVATE -Wall -Wextra)
     target_link_libraries(test_news PRIVATE cui::cui)
     add_test(NAME news COMMAND test_news)
+
+    # P2/P3 completion tranche (worker A): in-chat search + jump,
+    # reactions, multi-line composer, GIF/masks tabs, schedule + mute
+    # pickers, send-files / share / pin / delete boxes. Pure logic —
+    # no display needed (render functions are link-checked via cui).
+    add_executable(test_completion tests/test_completion.cpp
+                   src/ui/completion.cpp src/ui/boxes/peer_list_box.cpp
+                   src/ui/inline_bots.cpp src/ui/chat_helpers.cpp
+                   src/ui/history.cpp src/ui/dialogs.cpp src/ui/menu.cpp
+                   src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
+                   src/api/managers.cpp src/apiwrap/api_wrap.cpp
+                   src/tdlib_client.cpp src/ui/fluid/widgets.cpp
+                   src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp)
+    target_include_directories(test_completion PRIVATE src)
+    target_compile_options(test_completion PRIVATE -Wall -Wextra)
+    target_link_libraries(test_completion PRIVATE cui::cui)
+    add_test(NAME completion COMMAND test_completion)
+
+    add_executable(test_completion_b tests/test_completion_b.cpp
+                   src/data/model.cpp src/data/profile.cpp
+                   src/data/accounts.cpp src/data/secret_chat.cpp
+                   src/media/mpris.cpp src/media/audio.cpp
+                   src/media/ffmpeg_util.cpp
+                   src/ui/shell.cpp src/api/managers.cpp
+                   src/tdlib_client.cpp)
+    target_include_directories(test_completion_b PRIVATE src
+                               ${FFMPEG_INCLUDE_DIRS} ${PULSE_INCLUDE_DIRS})
+    target_compile_options(test_completion_b PRIVATE -Wall -Wextra)
+    target_link_libraries(test_completion_b PRIVATE cui::cui
+                          ${FFMPEG_LIBRARIES} ${PULSE_LIBRARIES})
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_completion_b PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME completion_b COMMAND test_completion_b)
+
+    # Completion C: editor timelines (trim math + FFmpeg trim export),
+    # live-stream viewer state, OCR pipeline, app-side demo media.
+    # No display needed; the OCR run exercises the real tesseract
+    # engine when one is installed and asserts the honest
+    # Unavailable path when it is not.
+    add_executable(test_completion_c tests/test_completion_c.cpp
+                   src/ui/editor.cpp src/ui/editor_timelines.cpp
+                   src/ui/live_stream.cpp src/media/ocr.cpp
+                   src/media/demo_media.cpp src/media/streaming.cpp
+                   src/media/audio.cpp src/media/ffmpeg_util.cpp)
+    target_include_directories(test_completion_c PRIVATE src
+                               ${FFMPEG_INCLUDE_DIRS} ${PULSE_INCLUDE_DIRS})
+    target_compile_options(test_completion_c PRIVATE -Wall -Wextra)
+    target_link_libraries(test_completion_c PRIVATE cui::cui
+                          ${FFMPEG_LIBRARIES} ${PULSE_LIBRARIES})
+    add_test(NAME completion_c COMMAND test_completion_c)
 endif()

@@ -1090,6 +1090,9 @@ void ApiWrap::handleUpdates(const std::vector<Json> &updates,
         if (t == "updateNewChat") {
             const Json *c = u.find("chat");
             if (c) session_.upsertChat(*c);
+        } else if (t == "updateSecretChat") {
+            // Secret chat state changed (Pending -> Ready / Closed).
+            session_.applySecretChatUpdate(u);
         } else if (t == "updateChatTitle") {
             session_.setChatTitle(fieldInt(u, "chat_id"),
                                   fieldStr(u, "title"));
@@ -1177,6 +1180,14 @@ void ApiWrap::handleUpdates(const std::vector<Json> &updates,
             if (nc)
                 session_.applyMessageContent(fieldInt(u, "chat_id"),
                                              fieldInt(u, "message_id"), *nc);
+        } else if (t == "updateMessageInteractionInfo") {
+            // Reactions landed (own send or someone else's):
+            // interaction_info carries the fresh reaction list.
+            const Json *info = u.find("interaction_info");
+            if (info)
+                session_.applyMessageReactions(fieldInt(u, "chat_id"),
+                                               fieldInt(u, "message_id"),
+                                               *info);
         } else if (t == "updateMessageEdited") {
             session_.applyMessageEdited(fieldInt(u, "chat_id"),
                                         fieldInt(u, "message_id"), Json());

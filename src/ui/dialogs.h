@@ -215,8 +215,12 @@ bool applyGlobalSearchResponse(GlobalSearchResults &results,
 
 // Draw the global-search results (chat rows, then message rows).
 // Returns the chat id the user picked (0 = none). A message row picks
-// its chat; jumping to the exact message is P2 (needs scroll-to-message).
+// its chat AND reports the message id in *pickedMessageId (when
+// non-null) so the caller can jump straight to the message
+// (completion tranche: the same jump-to-message as in-chat search
+// and the pinned bar).
 int64_t drawGlobalSearchResults(cui_ctx *ui, const GlobalSearchResults &results,
-                                int64_t selectedChatId);
+                                int64_t selectedChatId,
+                                int64_t *pickedMessageId = nullptr);
 
 }  // namespace telim::dialogs

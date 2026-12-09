@@ -403,6 +403,7 @@ int main() {
         CHECK(hasAction(mine, MenuAction::kEdit));
         CHECK(hasAction(mine, MenuAction::kDelete));
         CHECK(hasAction(mine, MenuAction::kReact));
+        CHECK(hasAction(mine, MenuAction::kPinMessage));
         const telim::menu::MenuItem *del = findAction(mine, MenuAction::kDelete);
         CHECK(del && del->destructive);
 
@@ -438,8 +439,9 @@ int main() {
         CHECK(hasAction(send, MenuAction::kSendSilent));
         CHECK(hasAction(send, MenuAction::kSchedule));
         CHECK(hasAction(send, MenuAction::kSendWhenOnline));
-        // Schedule is a not-implemented marker, never a real send.
-        CHECK(telim::menu::sendActionNote(MenuAction::kSchedule) != nullptr);
+        // Schedule is implemented now (completion tranche): the picker
+        // supplies the date, so there is no not-implemented note.
+        CHECK(telim::menu::sendActionNote(MenuAction::kSchedule) == nullptr);
         CHECK(telim::menu::sendActionNote(MenuAction::kSendSilent) == nullptr);
         telim::menu::Menu send2 = telim::menu::sendOptionsMenu(false, false);
         const telim::menu::MenuItem *sched = findAction(send2, MenuAction::kSchedule);

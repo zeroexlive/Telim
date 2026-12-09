@@ -58,7 +58,7 @@ std::string chatKindFromTl(const Json &chat, int64_t myUserId) {
         const Json *ch = type ? type->find("is_channel") : nullptr;
         return (ch && ch->asBool()) ? "Channel" : "Group";
     }
-    if (t == "chatTypeSecret") return "Chat";
+    if (t == "chatTypeSecret") return "Secret";
     return "Chat";
 }
 
@@ -306,6 +306,13 @@ void Session::upsertChat(const Json &chat) {
                 if (t) c.cloudDraftText = t->asString();
             }
         }
+    }
+    // Secret chats: the chat type carries the secret_chat_id
+    // (chatTypeSecret, td_api.tl:4207).
+    const Json *ctype = chat.find("type");
+    if (ctype && ctype->tdType() == "chatTypeSecret") {
+        if (const Json *scid = ctype->find("secret_chat_id"))
+            c.secretChatId = (int32_t)scid->asInt();
     }
     Chat *old = findChat(c.id);
     if (old) {
@@ -935,6 +942,76 @@ void Session::applyNewMessage(const Json &message, bool chatOpen) {
     if (!m.mine) moveChatToTop(chatId);
 }
 
+void Session::applyMessageReactions(int64_t chatId, int64_t messageId,
+                                    const Json &interactionInfo) {
+    Chat *c = findChat(chatId);
+    if (!c) return;
+    // Same emoji-only filter as messageFromTl (td_api.tl:3762): the
+    // `reactions` object holds a `reactions` array of messageReaction.
+    std::vector<Message::Reaction> parsed;
+    if (interactionInfo.isObject()) {
+        const Json *reacts = interactionInfo.find("reactions");
+        if (reacts && reacts->isObject()) {
+            const Json *arr = reacts->find("reactions");
+            if (arr && arr->isArray()) {
+                for (const Json &r : arr->arr) {
+                    const Json *type = r.find("type");
+                    if (!type || !type->isObject() ||
+                        type->tdType() != "reactionTypeEmoji")
+                        continue;
+                    Message::Reaction mr;
+                    mr.emoji = fieldStr(*type, "emoji");
+                    mr.count = (int)fieldInt(r, "total_count");
+                    mr.mine = fieldBool(r, "is_chosen");
+                    if (!mr.emoji.empty()) parsed.push_back(mr);
+                }
+            }
+        }
+    }
+    for (Message &m : c->messages) {
+        if (m.id == messageId) {
+            m.reactions = std::move(parsed);
+            bus_.publish(
+                Event{EventType::MessageUpdated, chatId, messageId, 0, ""});
+            break;
+        }
+    }
+}
+
+bool Session::applyLocalReaction(int64_t chatId, int64_t messageId,
+                                 const std::string &emoji, bool mine) {
+    Chat *c = findChat(chatId);
+    if (!c) return false;
+    for (Message &m : c->messages) {
+        if (m.id != messageId) continue;
+        auto it = std::find_if(
+            m.reactions.begin(), m.reactions.end(),
+            [&emoji](const Message::Reaction &r) { return r.emoji == emoji; });
+        if (mine) {
+            if (it == m.reactions.end()) {
+                Message::Reaction r;
+                r.emoji = emoji;
+                r.count = 1;
+                r.mine = true;
+                m.reactions.push_back(r);
+            } else {
+                if (!it->mine) it->count++;
+                it->mine = true;
+            }
+        } else {
+            if (it != m.reactions.end()) {
+                it->mine = false;
+                if (it->count > 0) it->count--;
+                if (it->count == 0) m.reactions.erase(it);
+            }
+        }
+        bus_.publish(
+            Event{EventType::MessageUpdated, chatId, messageId, 0, ""});
+        return true;
+    }
+    return false;
+}
+
 void Session::applyMessageContent(int64_t chatId, int64_t messageId,
                                   const Json &newContent) {
     Chat *c = findChat(chatId);
@@ -1335,6 +1412,13 @@ int64_t Session::optionInt(const std::string &name, int64_t fallback) const {
     return it == options_.end() ? fallback : it->second.asInt(fallback);
 }
 
+std::string Session::optionString(const std::string &name,
+                                  const std::string &fallback) const {
+    auto it = options_.find(name);
+    if (it == options_.end()) return fallback;
+    return it->second.asString(fallback);
+}
+
 // ---------------------------------------------------------------- lifecycle
 void Session::clear() {
     peers_.clear();
@@ -1351,6 +1435,7 @@ void Session::clear() {
     memberTotalCounts_.clear();
     statistics_.clear();
     savedTopics_.clear();
+    secretChats_.clear();
     myUserId_ = 0;
     isPremium_ = false;
     stealth_ = StealthMode{};
@@ -1423,6 +1508,51 @@ void Session::addSavedTopic(SavedTopic topic) {
 
 const std::vector<SavedTopic> &Session::savedTopics() const {
     return savedTopics_;
+}
+
+// ------------------------------------------------------------- secret chats
+void Session::setSecretChat(const SecretChat &sc) {
+    if (sc.id == 0) return;
+    secretChats_[sc.id] = sc;
+    int64_t chatId = 0;
+    for (const Chat &c : chats_)
+        if (c.secretChatId == sc.id) {
+            chatId = c.id;
+            break;
+        }
+    bus_.publish(Event{EventType::SecretChatUpdated, chatId, sc.id, 0, ""});
+}
+
+const SecretChat *Session::secretChat(int32_t id) const {
+    auto it = secretChats_.find(id);
+    return it == secretChats_.end() ? nullptr : &it->second;
+}
+
+std::vector<SecretChat> Session::secretChats() const {
+    std::vector<SecretChat> out;
+    out.reserve(secretChats_.size());
+    for (const auto &kv : secretChats_) out.push_back(kv.second);
+    return out;
+}
+
+void Session::applySecretChatUpdate(const Json &update) {
+    const Json *sc = update.find("secret_chat");
+    if (!sc) return;
+    std::optional<SecretChat> parsed = parseSecretChat(*sc);
+    if (parsed) setSecretChat(*parsed);
+}
+
+void Session::closeSecretChatLocal(int32_t id) {
+    auto it = secretChats_.find(id);
+    if (it == secretChats_.end()) return;
+    it->second.state = SecretChatState::Closed;
+    int64_t chatId = 0;
+    for (const Chat &c : chats_)
+        if (c.secretChatId == id) {
+            chatId = c.id;
+            break;
+        }
+    bus_.publish(Event{EventType::SecretChatUpdated, chatId, id, 0, ""});
 }
 
 }  // namespace telim::data

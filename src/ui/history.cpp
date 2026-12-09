@@ -5,6 +5,7 @@
 #include "ui/history.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -13,6 +14,8 @@
 
 #include "tdlib_client.h"
 #include "ui/chat_helpers.h"
+#include "ui/completion.h"
+#include "ui/inline_bots.h"
 #include "ui/kit.h"
 #include "ui/menu.h"
 
@@ -453,9 +456,19 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
         state.editingChatId = 0;
     }
 
+    // In-chat search state belongs to one chat: switching chats
+    // closes the search and clears the jump/highlight.
+    if (state.searchChatId != chatId) {
+        state.search = completion::ChatSearchState{};
+        state.searchChatId = chatId;
+        state.jumpToMessageId = 0;
+        state.highlightMessageId = 0;
+        state.jumpHistoryRequestedFor = 0;
+    }
+
     // Pinned-message bar (history.md §2.5): one pinned message at a
-    // time. Dismissable; jumping to the message needs scroll-to-message
-    // support, deferred to P2.
+    // time. Dismissable; Jump scrolls the history to it (completion
+    // tranche: jump-to-message, shared with search + global search).
     if (state.pinnedMessageId != 0 && !state.pinnedText.empty() &&
         !state.pinnedBarDismissed) {
         cui_box bar{};
@@ -471,11 +484,122 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
         std::string pinned = "Pinned: " + truncate(state.pinnedText, 120);
         text(ui, pinned.c_str(), CUI_FONT_BODY, 12,
              CUI_COLOR_TEXT_SECONDARY, true, CUI_FILL);
+        cui_button_opts jbo{};
+        jbo.size = CUI_SIZE_SM;
+        jbo.tooltip = "Jump to pinned message";
+        if (cui_button_ex(ui, "Jump", &jbo))
+            completion::requestJump(state.jumpToMessageId,
+                                   state.highlightMessageId,
+                                   state.pinnedMessageId);
         cui_button_opts xbo{};
         xbo.tooltip = "Hide pinned message";
         if (cui_icon_button_ex(ui, CUI_ICON_X, &xbo))
             state.pinnedBarDismissed = true;
         cui_box_end(ui);
+    }
+
+    // In-chat search bar (history-part-view.md §5: searchChatMessages).
+    // Live search runs through ApiWrap when connected (debounced
+    // 400 ms, like the inline-bot queries); offline / mock mode
+    // searches the loaded window only.
+    if (state.search.active) {
+        cui_box sbar{};
+        sbar.dir = CUI_ROW;
+        sbar.width = CUI_FILL;
+        sbar.gap = 8;
+        sbar.pad_x = 4;
+        sbar.align = CUI_ALIGN_CENTER;
+        cui_row_begin(ui, &sbar);
+        int sev = cui_search_ex(ui, "history-search", state.search.query,
+                                sizeof state.search.query, nullptr);
+        if (sev & CUI_CHANGED) {
+            std::string q = state.search.query;
+            state.search.results = completion::searchInWindow(*chat, q);
+            state.search.selected =
+                state.search.results.empty() ? -1 : 0;
+            state.search.live = false;
+            state.searchLastChangeMs =
+                (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch())
+                    .count();
+            if (!q.empty() && state.search.results.empty())
+                state.highlightMessageId = 0;
+            else if (!state.search.results.empty()) {
+                state.highlightMessageId =
+                    completion::searchCurrentMessageId(state.search);
+                state.jumpToMessageId = state.highlightMessageId;
+            }
+        }
+        // Debounced live request for the current query.
+        if (state.connected && state.search.query[0] != '\0' &&
+            std::string(state.search.query) !=
+                state.search.lastRequestedQuery &&
+            state.search.pendingExtra == 0) {
+            int64_t nowMs =
+                (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch())
+                    .count();
+            if (nowMs - state.searchLastChangeMs >= 400)
+                completion::requestChatSearch(api, state.search, chatId);
+        }
+        std::string pos = completion::searchPositionLabel(state.search);
+        if (!pos.empty())
+            text(ui, pos.c_str(), CUI_FONT_BODY, 12,
+                 CUI_COLOR_TEXT_SECONDARY, true, CUI_FIT);
+        cui_button_opts pbo{};
+        pbo.size = CUI_SIZE_SM;
+        pbo.disabled = state.search.results.empty();
+        if (cui_button_ex(ui, "↑", &pbo)) {
+            completion::searchPrev(state.search);
+            state.highlightMessageId =
+                completion::searchCurrentMessageId(state.search);
+            state.jumpToMessageId = state.highlightMessageId;
+        }
+        if (cui_button_ex(ui, "↓", &pbo)) {
+            completion::searchNext(state.search);
+            state.highlightMessageId =
+                completion::searchCurrentMessageId(state.search);
+            state.jumpToMessageId = state.highlightMessageId;
+        }
+        cui_button_opts xbo{};
+        xbo.size = CUI_SIZE_SM;
+        xbo.tooltip = "Close search";
+        if (cui_button_ex(ui, "×", &xbo)) {
+            state.search = completion::ChatSearchState{};
+            state.highlightMessageId = 0;
+            state.jumpToMessageId = 0;
+        }
+        cui_box_end(ui);
+        // Results list: one row per match (snippet around the query).
+        // Clicking a row jumps to that message.
+        if (state.search.query[0] != '\0' &&
+            !state.search.results.empty()) {
+            cui_scroll_opts rsc{};
+            rsc.id = "history-search-results";
+            rsc.width = CUI_FILL;
+            rsc.height = CUI_PX(120);
+            rsc.pad = 4;
+            cui_scroll_begin(ui, &rsc);
+            for (size_t i = 0; i < state.search.results.size(); i++) {
+                const completion::ChatSearchMatch &m =
+                    state.search.results[i];
+                std::string label = m.snippet;
+                if (label.size() > 100) label = label.substr(0, 100) + "…";
+                cui_button_opts rbo{};
+                rbo.variant = CUI_BUTTON_GHOST;
+                rbo.size = CUI_SIZE_SM;
+                rbo.selected = (int)i == state.search.selected;
+                if (cui_button_ex(ui, label.c_str(), &rbo)) {
+                    state.search.selected = (int)i;
+                    state.highlightMessageId = m.messageId;
+                    state.jumpToMessageId = m.messageId;
+                }
+            }
+            cui_scroll_end(ui);
+        } else if (state.search.query[0] != '\0') {
+            text(ui, "No matches in this chat.", CUI_FONT_BODY, 12,
+                 CUI_COLOR_TEXT_SECONDARY, true, CUI_FILL);
+        }
     }
 
     // Message list.
@@ -520,7 +644,20 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
         wrap.pad = 0.01f;
         wrap.muted = true;
         wrap.hoverable = true;
+        // Jump/search target: accent border (cui_card selected) so the
+        // jumped-to message is visible after the scroll reveal.
+        wrap.selected = (m.id != 0 && m.id == state.highlightMessageId);
         (void)cui_card_begin(ui, &wrap);  // clicked: ignored
+        // Match marker above the bubble of the current search result.
+        if (m.id != 0 && m.id == state.highlightMessageId) {
+            std::string marker = "→ Jumped to this message";
+            if (!state.search.results.empty() &&
+                m.id == completion::searchCurrentMessageId(state.search))
+                marker = "→ Match " +
+                         completion::searchPositionLabel(state.search);
+            text(ui, marker.c_str(), CUI_FONT_BODY, 11, CUI_COLOR_ACCENT,
+                 true, CUI_FILL);
+        }
         if (!v.forwardedFrom.empty()) {
             std::string fwd = "Forwarded from " + v.forwardedFrom;
             text(ui, fwd.c_str(), CUI_FONT_BODY, 11,
@@ -630,6 +767,30 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
     if (chat->typing) cui_typing_indicator(ui, chat->title.c_str());
     cui_scroll_end(ui);
 
+    // Jump-to-message (completion tranche): one mechanism for search
+    // results, the pinned bar and global-search rows. When the target
+    // is in the loaded window, reveal its wrapper row (cui_scroll_
+    // reveal scrolls the least distance to bring it into view, from
+    // this frame's layout). When it is not loaded yet, page history
+    // around it once (getChatHistory from the target id) and reveal
+    // on the next frame when it lands.
+    if (state.jumpToMessageId != 0) {
+        const data::Message *target =
+            findMessageInWindow(*chat, state.jumpToMessageId);
+        if (target) {
+            std::string wrapIdStr = "history-msg-wrap-" +
+                                    std::to_string(chatId) + "-" +
+                                    std::to_string(state.jumpToMessageId);
+            cui_id rowId = cui_make_id(ui, wrapIdStr.c_str());
+            cui_scroll_reveal(ui, "history-messages", rowId);
+            state.jumpToMessageId = 0;
+        } else if (state.jumpHistoryRequestedFor !=
+                   state.jumpToMessageId) {
+            state.jumpHistoryRequestedFor = state.jumpToMessageId;
+            api.requestHistory(chatId, state.jumpToMessageId, 50);
+        }
+    }
+
     // Bot custom keyboard (replyMarkupShowKeyboard) above the composer,
     // from the newest message in the window that carries one.
     for (auto it = chat->messages.rbegin(); it != chat->messages.rend();
@@ -695,12 +856,38 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
     // Emoji/sticker picker panel (chat_helpers): opens above the
     // composer. An emoji choice appends to the draft buffer; a sticker
     // set choice is reported, not sent — per-sticker cells are not
-    // rendered yet (P2 media work), so there is nothing to send.
+    // rendered yet (P2 media work), so there is nothing to send. The
+    // GIF tab reads main.cpp's GifTabState (live inline-bot results
+    // or mock rows); a GIF choice is returned for main.cpp to send
+    // via sendInlineQueryResultMessage.
     if (state.pickerOpen) {
+        chathelpers::GifTabInput gifInput;
+        const chathelpers::GifTabInput *gifPtr = nullptr;
+        if (state.gifTab) {
+            const std::vector<inline_bots::InlineResult> *results =
+                completion::gifResultsFor(*state.gifTab,
+                                          state.picker.search);
+            gifInput.results = results;
+            gifInput.loading = state.gifTab->pendingExtra != 0;
+            // The inline query id lives on the cached InlineResults
+            // (not on InlineQueryState) — look it up for this query.
+            const inline_bots::CacheEntry *entry =
+                inline_bots::queryCacheLookup(state.gifTab->query,
+                                              state.picker.search);
+            gifInput.queryId =
+                entry ? entry->results.inlineQueryId : 0;
+            gifInput.botUserId = state.gifTab->botUserId;
+            gifPtr = &gifInput;
+        }
         chathelpers::PickerChoice choice = chathelpers::drawEmojiPicker(
-            ui, session, state.picker, session.stickerSetIds());
+            ui, session, state.picker, session.stickerSetIds(), gifPtr);
         if (choice.chosen) {
-            if (!choice.isSticker) {
+            if (choice.isGif) {
+                action.gifChosen = true;
+                action.gifResultId = choice.gifResultId;
+                action.gifQueryId = gifInput.queryId;
+                action.gifBotUserId = gifInput.botUserId;
+            } else if (!choice.isSticker) {
                 size_t len = std::strlen(state.draftBuf);
                 if (len + choice.emoji.size() < sizeof state.draftBuf) {
                     std::strcat(state.draftBuf, choice.emoji.c_str());
@@ -720,29 +907,77 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
         }
     }
 
-    // Composer row: emoji button + field. The text is returned, never
-    // sent here (main.cpp calls ApiWrap::sendText — local echo first).
+    // Composer row: attach + emoji buttons, the multi-line composer,
+    // a Send button and the send-options ("...") menu. The composer is
+    // a CUI textarea (history-part-view.md §2.3: multi-line field
+    // with Enter-to-send). CUI's textarea inserts "\n" on plain Enter
+    // as well as Shift+Enter and only submits on Ctrl+Enter, so the
+    // Enter-sends contract is restored here: snapshot the buffer
+    // first; when Enter arrives without Shift/Ctrl, strip the one
+    // newline the textarea just inserted and treat the frame as a
+    // send (completion::stripInsertedNewline). Shift+Enter keeps its
+    // newline; Ctrl+Enter submits via CUI_SUBMITTED.
     cui_box crow{};
     crow.dir = CUI_ROW;
     crow.width = CUI_FILL;
     crow.gap = 8;
     crow.align = CUI_ALIGN_CENTER;
     cui_row_begin(ui, &crow);
+    cui_button_opts abo{};
+    abo.tooltip = "Attach files";
+    // Attach button ("+" — the CUI font has no paperclip glyph; the
+    // 📎 codepoint renders blank, as do colour emoji in this font).
+    if (cui_button_ex(ui, "+", &abo)) action.attachRequested = true;
     cui_button_opts ebo{};
     ebo.tooltip = "Emoji and stickers";
     ebo.selected = state.pickerOpen;
     if (cui_button_ex(ui, "😀", &ebo)) state.pickerOpen = !state.pickerOpen;
-    kit::FieldOpts fo{};
-    fo.placeholder = "Message";
-    int ev = kit::field(ui, "history-composer", state.draftBuf,
-                        sizeof state.draftBuf, fo);
+    std::string composerBefore = state.draftBuf;
+    cui_input_opts tio{};
+    tio.placeholder = state.editingMessageId != 0 ? "Edit message"
+                                                  : "Message";
+    tio.height = completion::composerHeightFor(state.draftBuf);
+    int ev = cui_textarea_ex(ui, "history-composer", state.draftBuf,
+                             sizeof state.draftBuf, &tio);
+    bool enterPressed = cui_key_pressed(ui, CUI_KEY_ENTER);
+    int mods = cui_key_mods(ui);
+    bool shiftHeld = (mods & CUI_MOD_SHIFT) != 0;
+    bool primHeld = (mods & CUI_MOD_PRIMARY) != 0;
+    bool submit = (ev & CUI_SUBMITTED) != 0;  // Ctrl+Enter
+    if (!submit && enterPressed && !shiftHeld && !primHeld) {
+        // Plain Enter: undo the textarea's inserted newline and send.
+        std::string stripped;
+        if (completion::stripInsertedNewline(composerBefore,
+                                             state.draftBuf, stripped)) {
+            std::snprintf(state.draftBuf, sizeof state.draftBuf, "%s",
+                          stripped.c_str());
+            submit = true;
+        }
+    }
+    cui_button_opts sbo{};
+    sbo.variant = CUI_BUTTON_PRIMARY;
+    sbo.tooltip = "Send (Enter)";
+    sbo.disabled = state.draftBuf[0] == '\0';
+    if (cui_button_ex(ui, "Send", &sbo)) submit = true;
+    // Send-options menu (menu/menu_send.cpp FillSendMenu rows 1-3):
+    // silent send, schedule, send when online. The choice is returned
+    // for main.cpp — the menu never sends anything itself.
+    cui_button_opts mbo{};
+    mbo.tooltip = "Send options";
+    // Send-options menu ("..." — the ⋯ glyph is not in the CUI font).
+    if (cui_button_ex(ui, "...", &mbo))
+        cui_popover_open(ui, "history-send-options");
+    int sendChoice = telim::menu::drawPopoverMenu(
+        ui, "history-send-options",
+        telim::menu::sendOptionsMenu(state.editingMessageId == 0, true));
+    if (sendChoice != 0) action.sendMenuAction = sendChoice;
     cui_box_end(ui);
     // While editing, the buffer holds edit text — typing must not
     // clobber the Session Local draft (the pre-edit draft is stashed
     // in preEditDraft and restored on cancel).
     if (ev & CUI_CHANGED && state.editingMessageId == 0)
         saveDraftFromState(session, chatId, state);
-    if ((ev & CUI_SUBMITTED) && state.draftBuf[0] != '\0') {
+    if (submit && state.draftBuf[0] != '\0') {
         bool isEdit = state.editingMessageId != 0;
         action.sendText = state.draftBuf;
         action.sendReplyToId = state.replyToId;

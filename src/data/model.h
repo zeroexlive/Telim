@@ -67,6 +67,8 @@
 
 #include "json.h"
 
+#include "data/secret_chat.h"
+
 namespace telim::data {
 
 // ---------------------------------------------------------------- event bus
@@ -105,6 +107,8 @@ enum class EventType {
                         // (chatId = chat id)
     SavedTopicsUpdated,  // loadSavedMessagesTopics: a saved-messages
                          // topic arrived (updateSavedMessagesTopic)
+    SecretChatUpdated,  // updateSecretChat landed (chatId = chat id,
+                        // messageId = secret_chat_id)
 };
 
 struct Event {
@@ -237,7 +241,9 @@ struct Message {
 struct Chat {
     int64_t id = 0;
     std::string title;
-    std::string kind;  // "Chat" | "Group" | "Channel" | "Bot" | "Saved"
+    std::string kind;  // "Chat" | "Group" | "Channel" | "Bot" | "Saved" |
+                       // "Secret" (chatTypeSecret — TDLib only, Desktop
+                       // has no secret chats)
     std::string lastText;
     std::string lastTime;  // display string, e.g. "10:41"
     // Unread is four separate things (data.md §4.3): a single badge
@@ -248,6 +254,10 @@ struct Chat {
     int unreadPollVotes = 0;
     bool pinned = false;
     bool archived = false;  // position list is chatListArchive
+    // Secret chats (kind == "Secret"): the TDLib secret_chat_id from
+    // chatTypeSecret (td_api.tl:4207); 0 for every other chat.
+    int32_t secretChatId = 0;
+    bool isSecret() const { return kind == "Secret"; }
     int64_t order = 0;      // chat position order, higher = higher
     std::string status;     // presence text, e.g. "online"
     int64_t lastReadOutbox = 0;
@@ -613,6 +623,19 @@ public:
     void applyNewMessage(const Json &message, bool chatOpen);
     void applyMessageContent(int64_t chatId, int64_t messageId,
                              const Json &newContent);
+    // Reactions (completion tranche): apply the server's
+    // updateMessageInteractionInfo payload (the `interaction_info`
+    // object) to one message's Reaction list — emoji reactions only,
+    // same filter as messageFromTl. Also used optimistically right
+    // after sending a reaction, before the server echoes it back.
+    void applyMessageReactions(int64_t chatId, int64_t messageId,
+                               const Json &interactionInfo);
+    // Optimistic local toggle of one emoji reaction on a message
+    // (mine=true adds/increments, mine=false removes/decrements;
+    // count never drops below 0, an entry at 0 with mine=false is
+    // dropped). Returns false when the message is not in the window.
+    bool applyLocalReaction(int64_t chatId, int64_t messageId,
+                            const std::string &emoji, bool mine);
     void applyDeleteMessages(int64_t chatId, const std::vector<int64_t> &ids);
     void applyMessageEdited(int64_t chatId, int64_t messageId,
                             const Json &content);
@@ -688,6 +711,10 @@ public:
     // --- options / premium limits --------------------------------------
     void applyOption(const std::string &name, const Json &value);
     int64_t optionInt(const std::string &name, int64_t fallback) const;
+    // Unwrapped option string ("" when absent / not a string).
+    // Used for "animation_search_bot_username" (GIF search bot).
+    std::string optionString(const std::string &name,
+                             const std::string &fallback = "") const;
     const PremiumLimits &limits() const { return limits_; }
     const PremiumLimits &premiumLimits() const { return limits_; }
 
@@ -712,6 +739,17 @@ public:
     // as updateSavedMessagesTopic updates, parsed by data/profile.h.
     void addSavedTopic(SavedTopic topic);
     const std::vector<SavedTopic> &savedTopics() const;
+    // --- secret chats (TDLib-only; Desktop has none) ------------------
+    // Store one `secretChat` object (from getSecretChat responses /
+    // updateSecretChat). Publishes SecretChatUpdated.
+    void setSecretChat(const SecretChat &sc);
+    const SecretChat *secretChat(int32_t id) const;
+    std::vector<SecretChat> secretChats() const;
+    // Apply an updateSecretChat object (its `secret_chat` field).
+    void applySecretChatUpdate(const Json &update);
+    // Mark a secret chat closed locally (after closeSecretChat
+    // succeeds); the server also sends updateSecretChat.
+    void closeSecretChatLocal(int32_t id);
     // All tracked file downloads/uploads (the Downloads pane reads
     // this; per-file access is fileProgress()).
     std::vector<FileProgress> allFileProgress() const;
@@ -750,6 +788,8 @@ private:
     std::map<int64_t, int64_t> memberTotalCounts_;
     std::map<int64_t, ChatStatistics> statistics_;
     std::vector<SavedTopic> savedTopics_;
+    // Secret chats by secret_chat_id (TDLib-only; see secret_chat.h).
+    std::map<int32_t, SecretChat> secretChats_;
 };
 
 }  // namespace telim::data

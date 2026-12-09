@@ -131,11 +131,14 @@ std::vector<MenuRow> mainMenuRows() {
         {"profile", "My Profile", false, "Your profile arrives in P2"},
         {"new-group", "New Group", false, "Creating groups arrives in P2"},
         {"new-channel", "New Channel", false, "Creating channels arrives in P2"},
+        {"new-secret", "New secret chat", true, nullptr},
         {"contacts", "Contacts", false, "Contacts arrive in P2"},
         {"calls", "Calls", false, "Calls arrive in P3"},
         {"wallet", "Wallet", true, nullptr},
         {"news", "News", true, nullptr},
+        {"live-stream", "Live Streams", true, nullptr},
         {"saved", "Saved Messages", true, nullptr},
+        {"accounts", "Accounts", true, nullptr},
         {"settings", "Settings", true, nullptr},
         {"night-mode", "Night Mode", true, nullptr},
         {"lock", "Lock Telim", false, "Set a passcode first (Settings)"},
@@ -178,6 +181,8 @@ void Shell::load() {
             else workMode_ = WorkMode::WindowAndTray;
         } else if (key == "start_minimized") {
             startMinimized_ = value == "1";
+        } else if (key == "close_to_tray") {
+            closeToTray_ = value == "1";
         } else if (key == "auto_lock_minutes") {
             autoLockMinutes_ = std::atoi(value.c_str());
         } else if (key == "notifications") {
@@ -212,6 +217,7 @@ void Shell::save() {
                  "# of the local passcode — never the passcode itself.\n"
                  "work_mode=%s\n"
                  "start_minimized=%d\n"
+                 "close_to_tray=%d\n"
                  "auto_lock_minutes=%d\n"
                  "notifications=%d\n"
                  "sound=%d\n"
@@ -222,7 +228,8 @@ void Shell::save() {
                  workMode_ == WorkMode::TrayOnly
                      ? "tray-only"
                      : workMode_ == WorkMode::WindowOnly ? "window-only" : "window-and-tray",
-                 startMinimized_ ? 1 : 0, autoLockMinutes_,
+                 startMinimized_ ? 1 : 0, closeToTray_ ? 1 : 0,
+                 autoLockMinutes_,
                  notificationsOn_ ? 1 : 0, soundOn_ ? 1 : 0, flashOn_ ? 1 : 0,
                  passcodeSalt_.c_str(), passcodeHash_.c_str(), geometry_.x,
                  geometry_.y, geometry_.width, geometry_.height,

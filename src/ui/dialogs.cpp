@@ -97,7 +97,14 @@ bool drawDialogRow(cui_ctx *ui, const data::Chat &chat, bool selected,
     r2.width = CUI_FILL;
     r2.gap = 8;
     cui_row_begin(ui, &r2);
-    text(ui, chat.title.c_str(),
+    // Secret chats (TDLib-only; Desktop has none) are marked distinctly:
+    // "[Secret] " prefixes the title. The CUI font has no lock glyph /
+    // colour emoji, so a text mark is used instead of an icon — the
+    // mark is the distinction, and the encryption state lives in the
+    // chat header (see draw_chat_view in main.cpp).
+    std::string displayTitle = chat.title;
+    if (chat.isSecret()) displayTitle = "[Secret] " + displayTitle;
+    text(ui, displayTitle.c_str(),
          chat.unread > 0 ? CUI_FONT_MEDIUM : CUI_FONT_BODY, 14,
          CUI_COLOR_FOREGROUND, true, CUI_FILL);
     text(ui, chat.lastTime.c_str(), CUI_FONT_BODY, 11,
@@ -530,7 +537,8 @@ bool applyGlobalSearchResponse(GlobalSearchResults &results,
 
 int64_t drawGlobalSearchResults(cui_ctx *ui,
                                 const GlobalSearchResults &results,
-                                int64_t selectedChatId) {
+                                int64_t selectedChatId,
+                                int64_t *pickedMessageId) {
     int64_t picked = 0;
     if (results.pending && results.chats.empty() &&
         results.messages.empty()) {
@@ -563,8 +571,10 @@ int64_t drawGlobalSearchResults(cui_ctx *ui,
         for (const GlobalSearchResult &r : results.messages) {
             if (fluid::fluid_chat_row(ui, r.chatTitle.c_str(),
                                       r.snippet.c_str(), "", 0, nullptr,
-                                      r.chatId == selectedChatId, false))
+                                      r.chatId == selectedChatId, false)) {
                 picked = r.chatId;
+                if (pickedMessageId) *pickedMessageId = r.messageId;
+            }
         }
     }
     return picked;

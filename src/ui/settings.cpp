@@ -8,6 +8,9 @@
 #include <cstring>
 #include <cstdio>
 
+#include <cui/cui_app.h>
+
+#include "api/managers.h"
 #include "data/profile.h"
 #include "ui/wallet.h"
 
@@ -566,7 +569,6 @@ void drawMain(cui_ctx *ui, SettingsUiState &st, Session &session,
 void drawAccountInfo(cui_ctx *ui, SettingsUiState &st, Session &session,
                      ApiWrap &api, Store &store, bool mock,
                      const std::string &hl) {
-    (void)st;
     (void)store;
     const data::PeerFull *full = session.peerFull(session.myUserId());
     const data::Peer *me = session.peer(session.myUserId());
@@ -609,11 +611,38 @@ void drawAccountInfo(cui_ctx *ui, SettingsUiState &st, Session &session,
 
     cui_separator(ui);
     sectionTitle(ui, "Account");
+    // Profile photo (Completion B): setProfilePhoto with
+    // inputChatPhotoStatic/inputFileLocal (td_api.tl:16622/1164/361).
+    // The native file dialog is blocking; it opens once, on the click
+    // frame. In mock mode the pick is recorded but never sent.
+    if (actionRow(ui, "Set profile photo", true, hl, "account/photo")) {
+        cui_file_dialog_opts fopts{};
+        fopts.kind = CUI_FILE_OPEN;
+        fopts.title = "Choose a profile photo";
+        fopts.filter_name = "Images";
+        fopts.filter = "png;jpg;jpeg";
+        char picked[512] = "";
+        if (cui_app_file_dialog(nullptr, &fopts, picked, sizeof picked)) {
+            if (mock) {
+                st.profilePhotoStatus =
+                    std::string("Mock mode: picked ") + picked +
+                    " (not sent anywhere).";
+            } else {
+                (void)api.info().setProfilePhoto(picked, false);
+                st.profilePhotoStatus =
+                    std::string("Profile photo set: ") + picked;
+            }
+        }
+    }
+    if (!st.profilePhotoStatus.empty()) note(ui, st.profilePhotoStatus.c_str());
     if (navRow(ui, "Chat automation", "Business features", hl,
                "account/business"))
         openScreen(st, Screen::Business);
-    disabledRow(ui, "Add account",
-                "Multi-account support is a P2 track (see roadmap).");
+    // Multi-account (Completion B): opens the accounts panel owned by
+    // main.cpp (the Settings host only raises the request flag).
+    if (navRow(ui, "Add account", "Switch between Telegram accounts",
+               hl, "account/add"))
+        st.accountsRequested = true;
     (void)mock;
 }
 
@@ -1152,8 +1181,23 @@ void drawCloudPassword(cui_ctx *ui, SettingsUiState &st, Session &session,
                     st.cloudStep = 1;
             } else {
                 note(ui, "Two-step verification is on.");
-                if (actionRow(ui, "Change password", true, hl, "cloud/start"))
+                // Password hint (Completion B): getPasswordState carries
+                // password_hint (td_api.tl:303). Show it — or its
+                // absence — so the user knows what the login screen
+                // will show them.
+                std::string hint = telim::api::passwordHintFromState(ps);
+                if (!hint.empty())
+                    note(ui, ("Password hint: " + hint).c_str());
+                else
+                    note(ui, "No password hint is set. Add one when you "
+                            "change the password.");
+                if (actionRow(ui, "Change password", true, hl, "cloud/start")) {
+                    // Prefill the hint so changing the password does not
+                    // silently wipe it (setPassword replaces the hint).
+                    std::snprintf(st.cloudHint, sizeof(st.cloudHint), "%s",
+                                  hint.c_str());
                     st.cloudStep = 1;
+                }
                 if (actionRow(ui, "Turn off", false, hl, "cloud/disable")) {
                     if (!mock) {
                         (void)api.settings().setPassword(
@@ -1211,6 +1255,10 @@ void drawCloudPassword(cui_ctx *ui, SettingsUiState &st, Session &session,
             inputRow(ui, "cloud-password2", st.cloudPassword,
                      sizeof(st.cloudPassword), "New password",
                      "Enter a new password", true);
+            // The hint is editable here too (prefilled from the current
+            // one when the flow started, so it is preserved by default).
+            inputRow(ui, "cloud-hint2", st.cloudHint, sizeof(st.cloudHint),
+                     "Hint", "A hint that helps you remember");
             if (actionRow(ui, "Save", true, hl, "cloud/save2")) {
                 if (!mock) {
                     (void)api.settings().setPassword(
@@ -1624,6 +1672,18 @@ void drawDataStorage(cui_ctx *ui, SettingsUiState &st, Session &session,
                            : shell::WorkMode::WindowOnly;
         shell.setWorkMode(newMode);
     }
+    // Close to tray (Completion B): the preference is stored, but the
+    // CUI 1.5.0 window has no close hook — closing the window still
+    // quits Telim (see shell.h TODO(P2)). Until the hook exists, use
+    // the tray menu's "Minimize to Tray" to hide the window.
+    bool closeTray = shell.closeToTray();
+    if (toggleRow(ui, "Close to tray", &closeTray,
+                  "Not available yet: CUI 1.5.0 has no window-close "
+                  "hook, so closing the window still quits. The "
+                  "setting is remembered for when the hook lands; "
+                  "meanwhile use Minimize to Tray.",
+                  hl, "data/close-to-tray"))
+        shell.setCloseToTray(closeTray);
 
     cui_separator(ui);
     sectionTitle(ui, "Performance");

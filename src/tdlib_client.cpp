@@ -435,6 +435,10 @@ void TdClient::handleAuthState(const Json &state) {
         if (link) qrLink_ = link->asString();
     } else if (st == "authorizationStateWaitPassword") {
         next = AuthState::WaitPassword;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            passwordHint_ = authPasswordHint(state);
+        }
     } else if (st == "authorizationStateWaitRegistration") {
         next = AuthState::WaitRegistration;
         if (const Json *tos = state.find("terms_of_service")) {
@@ -737,6 +741,30 @@ int64_t TdClient::logout() {
     }
     Json req = obj("logOut");
     return send(req);
+}
+
+int64_t TdClient::createNewSecretChat(int64_t userId) {
+    Json req = obj("createNewSecretChat");
+    req.set("user_id", Json::makeInt(userId));
+    return send(req);
+}
+
+int64_t TdClient::getSecretChat(int32_t secretChatId) {
+    Json req = obj("getSecretChat");
+    req.set("secret_chat_id", Json::makeInt(secretChatId));
+    return send(req);
+}
+
+int64_t TdClient::closeSecretChat(int32_t secretChatId) {
+    Json req = obj("closeSecretChat");
+    req.set("secret_chat_id", Json::makeInt(secretChatId));
+    return send(req);
+}
+
+std::string authPasswordHint(const Json &authState) {
+    if (authState.tdType() != "authorizationStateWaitPassword") return "";
+    const Json *hint = authState.find("password_hint");
+    return hint ? hint->asString() : "";
 }
 
 bool TdClient::resetAuth(const Credentials &creds) {

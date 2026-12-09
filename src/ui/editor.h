@@ -17,10 +17,13 @@
 // canvas expand filled with the dominant colour), (4) flip then rotate,
 // (5) canvas fill with the dominant colour.
 //
-// Deferred (out of scope for this module — see the report): video editor,
-// video/audio timelines, animated/GIF export (incl. the 10 MB GIF gate),
-// link / location / weather / reaction / message scene items, round-video
-// recording (needs the calls capture stack).
+// Deferred (out of scope for this module — see the report): video
+// cover/quality re-encode beyond trim, animated/GIF export (incl.
+// the 10 MB GIF gate — the gate itself lives in editor_timelines.h),
+// link / location / weather / reaction / message scene items,
+// round-video recording (needs the calls capture stack). Video and
+// audio timelines are built (ui/editor_timelines.h) and wired into
+// EditorState below.
 
 #pragma once
 
@@ -30,6 +33,8 @@
 
 #include <cui/cui.h>
 #include <cui/cui_icons.h>
+
+#include "ui/editor_timelines.h"
 
 namespace telim::editor {
 
@@ -340,6 +345,23 @@ struct EditorState {
     // TODO(P3): round-video recording — needs the calls capture stack
     // (editor.md §4.6); not faked here. No round-record button is shown.
 
+    // Timelines (editor.md §2.11; ui/editor_timelines.h). Set by
+    // makeVideoEditorState(): a video timeline (clip strip, playhead,
+    // trim in/out, seek) and, when the source has audio, an audio
+    // timeline (waveform strip, volume keyframes, mute). The trim is
+    // exported by the caller via exportTrimmedVideo /
+    // exportTrimmedAudioWav — see EditorState::videoResult.
+    VideoTimeline videoTimeline;
+    AudioTimeline audioTimeline;
+    bool hasVideo = false;
+    bool hasAudio = false;
+    int64_t videoSourceBytes = 0;  // for the 10 MB GIF gate
+    // Snapshot of the video timeline at Done/Save (empty when no video).
+    VideoModifications videoResult;
+    bool videoTrimChanged() const {
+        return hasVideo && videoTimeline.isTrimmed();
+    }
+
     // Transform state.
     CropRatio ratio = CropRatio::Original;
 
@@ -363,9 +385,15 @@ struct EditorState {
 
 // Factories. makeProfilePhotoState() fixes a square crop and records the
 // 640 px target (editor.md §2.6); the cropper is used with aspect 1 and
-// the round mask off.
+// the round mask off. makeVideoEditorState() builds the video-editor
+// state (editor.md §2.5): the first frame as the canvas image plus the
+// video/audio timelines (duration in seconds, waveform peaks for the
+// audio strip, source size for the GIF gate).
 EditorState makeEditorState(const Image &input);
 EditorState makeProfilePhotoState(const Image &input);
+EditorState makeVideoEditorState(const Image &input, double durationSeconds,
+                                 const std::vector<float> &audioPeaks,
+                                 int64_t sourceBytes = 0);
 
 // Full-screen layer. Call every frame while the editor is open. Returns
 // true when the editor finished (Done or Cancel); the caller then reads

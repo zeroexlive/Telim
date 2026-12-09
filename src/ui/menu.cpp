@@ -46,8 +46,15 @@ Menu chatContextMenu(const data::Chat &chat) {
     // ToggleMuteForever; mute is a notification setting, muteFor).
     if (chat.mute == data::Chat::Mute::Muted)
         menu.items.push_back(item("Unmute", MenuAction::kUnmute, CUI_ICON_VOLUME_2));
-    else
+    else {
         menu.items.push_back(item("Mute", MenuAction::kMute, CUI_ICON_VOLUME_X));
+        // "Mute for…" opens the duration picker (presets + custom —
+        // completion tranche). The plain Mute row above stays the
+        // forever toggle (menu_mute.cpp ToggleMuteForever); Telim has
+        // no submenu primitive, so the durations live behind this row.
+        menu.items.push_back(
+            item("Mute for…", MenuAction::kMuteCustom, CUI_ICON_CLOCK));
+    }
     // Mark as read: only meaningful while there is something unread.
     MenuItem markRead = item("Mark as read", MenuAction::kMarkRead, CUI_ICON_CHECK_CHECK);
     markRead.enabled = chat.unread > 0 || chat.unreadMentions > 0 ||
@@ -62,6 +69,13 @@ Menu chatContextMenu(const data::Chat &chat) {
     MenuItem archive = item("Archive", MenuAction::kArchive, CUI_ICON_ARCHIVE);
     archive.enabled = false;
     menu.items.push_back(archive);
+    // Secret chats (TDLib-only): closeSecretChat ends the encrypted
+    // chat (td_api.tl:17132). Destructive: the chat and its messages
+    // are gone on this device.
+    if (chat.isSecret())
+        menu.items.push_back(item("Close secret chat",
+                                  MenuAction::kCloseSecretChat,
+                                  CUI_ICON_TRASH_2, true, true));
     return menu;
 }
 
@@ -85,6 +99,11 @@ Menu messageContextMenu(const data::Message &msg, bool mine) {
     menu.items.push_back(
         item("Delete", MenuAction::kDelete, CUI_ICON_TRASH_2, true, true));
     menu.items.push_back(item("React", MenuAction::kReact, CUI_ICON_HEART));
+    // Pin this message (pin_messages_box.cpp: the confirm box asks
+    // whether to notify members; unpinning needs the message's pinned
+    // state, which the model does not carry yet — deferred, not dropped).
+    menu.items.push_back(
+        item("Pin message", MenuAction::kPinMessage, CUI_ICON_MAP_PIN));
     return menu;
 }
 
@@ -146,10 +165,8 @@ const char *disabledReason(const Menu &menu, MenuAction action) {
 }
 
 const char *sendActionNote(MenuAction action) {
-    if (action == MenuAction::kSchedule)
-        return "Scheduling is not implemented yet — no date picker, no "
-               "scheduled send.";
-    return nullptr;
+    (void)action;
+    return nullptr;  // all send-options rows are implemented now
 }
 
 int drawMenu(cui_ctx *ui, const char *id, const Menu &menu) {

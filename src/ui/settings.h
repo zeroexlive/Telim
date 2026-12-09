@@ -141,6 +141,13 @@ struct SettingsUiState {
     char blockUserBuf[64] = "";
     char dictationQuery[64] = "";
     bool powerSavingOpen = false;
+    // Accounts panel request (Completion B): set by the Account screen's
+    // "Add account" row; main.cpp reads it after drawSettings and opens
+    // the accounts panel. One-shot — main.cpp clears it.
+    bool accountsRequested = false;
+    // Profile-photo picker result (Completion B): status line shown on
+    // the Account screen after a pick ("Photo set" / error).
+    std::string profilePhotoStatus;
     // One-shot request flags (so the screens request live data once).
     bool sessionsRequested = false;
     bool blockedRequested = false;

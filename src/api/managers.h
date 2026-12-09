@@ -28,6 +28,16 @@
 
 namespace telim::api {
 
+// --- pure request builders / parsers (testable without TDLib) --------
+// setProfilePhoto request for a local file (td_api.tl:16622;
+// inputChatPhotoStatic td_api.tl:1164; inputFileLocal td_api.tl:361).
+Json buildSetProfilePhotoRequest(const std::string &localPath,
+                                bool isPublic = false);
+// The 2FA password hint from a `passwordState` object
+// (td_api.tl:303: password_hint — "may be empty"). "" when the state
+// is absent or carries no hint.
+std::string passwordHintFromState(const Json &passwordState);
+
 // tdesktop api/api_polls.* — poll voting/results.
 class PollsManager {
 public:
@@ -409,6 +419,15 @@ public:
     int64_t joinChat(int64_t chatId);
     int64_t leaveChat(int64_t chatId);
     int64_t setBio(const std::string &bio);
+    // Set the own profile photo from a local file (intro.md §5:
+    // `registerUser` + `setProfilePhoto` after login, td_api.tl:16622).
+    // `localPath` is the file the user picked; `isPublic` false keeps
+    // the photo visible to contacts only (the Telegram default for a
+    // freshly set photo). The file must exist — TDLib reads it when
+    // the request is sent; a missing file fails server-side with an
+    // error the caller surfaces.
+    int64_t setProfilePhoto(const std::string &localPath,
+                            bool isPublic = false);
     // memberId is a MessageSender object; status is a
     // ChatMemberStatus object.
     int64_t setChatMemberStatus(int64_t chatId, const Json &memberId,

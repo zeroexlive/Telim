@@ -1146,6 +1146,32 @@ int64_t InfoManager::setBio(const std::string &bio) {
     return td_.send(r);
 }
 
+std::string passwordHintFromState(const Json &passwordState) {
+    if (!passwordState.isObject()) return "";
+    const Json *hint = passwordState.find("password_hint");
+    return hint ? hint->asString() : "";
+}
+
+// setProfilePhoto photo:InputChatPhoto is_public:Bool = Ok
+// (td_api.tl:16622). inputChatPhotoStatic photo:InputFile
+// (td_api.tl:1164); inputFileLocal path:string (td_api.tl:361).
+Json buildSetProfilePhotoRequest(const std::string &localPath,
+                                bool isPublic) {
+    Json photo = req("inputChatPhotoStatic");
+    Json file = req("inputFileLocal");
+    file.set("path", Json::makeStr(localPath));
+    photo.set("photo", file);
+    Json r = req("setProfilePhoto");
+    r.set("photo", photo);
+    r.set("is_public", Json::makeBool(isPublic));
+    return r;
+}
+
+int64_t InfoManager::setProfilePhoto(const std::string &localPath,
+                                     bool isPublic) {
+    return td_.send(buildSetProfilePhotoRequest(localPath, isPublic));
+}
+
 int64_t InfoManager::setChatMemberStatus(int64_t chatId, const Json &memberId,
                                          const Json &status) {
     Json r = req("setChatMemberStatus");

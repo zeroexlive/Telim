@@ -187,6 +187,16 @@ public:
         std::lock_guard<std::mutex> lk(mu_);
         return myUserId_;
     }
+    // 2FA password hint from authorizationStateWaitPassword
+    // (td_api.tl:267: password_hint — "may be empty"). Shown on the
+    // password screen; "" when TDLib sent no hint. NOTE: this corrects
+    // an earlier claim in main.cpp that the auth state carries no hint
+    // — it does; getPasswordState is only needed for the Settings
+    // screen (which shows the hint state, not the login flow).
+    std::string passwordHint() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return passwordHint_;
+    }
 
     // Drain all queued updates received since the last call. The caller
     // (UI thread) applies them to its store. Each item is one parsed
@@ -223,6 +233,14 @@ public:
     int64_t requestChat(int64_t chatId);  // getChat(chatId)
     int64_t requestHistory(int64_t chatId, int64_t fromMessageId, int limit);
     int64_t logout();
+
+    // --- secret chats (TDLib-only; Desktop has none) --------------------
+    // createNewSecretChat / getSecretChat / closeSecretChat
+    // (td_api.tl:15041/12946/17132). Each returns the @extra id so the
+    // caller can match the response in pollUpdates().
+    int64_t createNewSecretChat(int64_t userId);
+    int64_t getSecretChat(int32_t secretChatId);
+    int64_t closeSecretChat(int32_t secretChatId);
 
     // Low-level send (used by the requests above). Returns the @extra id.
     int64_t send(const Json &request);
@@ -263,6 +281,7 @@ private:
     TermsInfo pendingTerms_;
     ConnectionState connection_ = ConnectionState::Unknown;
     int64_t myUserId_ = 0;
+    std::string passwordHint_;  // from authorizationStateWaitPassword
     int64_t nextExtra_ = 1;
     Credentials creds_;
     std::string dataDir_;
@@ -275,5 +294,10 @@ private:
 std::string messageContentText(const Json &content);
 // "10:41" / "Yesterday" / "Mon" style display time for a unix timestamp.
 std::string displayTime(int64_t unixSeconds);
+// The 2FA password hint carried by an
+// authorizationStateWaitPassword object (td_api.tl:267), or "" when
+// the state is not WaitPassword or carries no hint. Pure — used by
+// TdClient::handleAuthState and by the test suite.
+std::string authPasswordHint(const Json &authState);
 
 }  // namespace telim

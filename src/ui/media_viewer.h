@@ -40,6 +40,7 @@
 #include "cui/cui.h"
 #include "../data/model.h"
 #include "../media/audio.h"
+#include "../media/ocr.h"
 #include "../media/streaming.h"
 
 namespace telim {
@@ -95,6 +96,11 @@ struct ViewerState {
     // Audio / voice state.
     std::vector<float> peaks;  // 0..1, from waveformPeaks / voice waveform
     float waveProgress = 0;    // 0..1, written by cui_waveform_ex on seek
+
+    // OCR (media.md §2.12): platform recognition over the photo.
+    // The state is reset per item in loadItem(); the panel is drawn
+    // by drawMediaViewer when st.ocr.panelOpen is set.
+    media::OcrState ocr;
 
     // Callbacks wired by main.cpp (no-op when unset).
     std::function<void(int64_t chatId, int64_t messageId)> onForward;

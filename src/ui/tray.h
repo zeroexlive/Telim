@@ -27,7 +27,10 @@
 //
 // NOT implemented here (documented gaps):
 //   * Window-close interception (close-to-tray): CUI 1.5.0 gives the app
-//     no close hook — see shell.h. Closing the window quits.
+//     no close hook — see shell.h. Closing the window quits. The tray
+//     menu's "Minimize to Tray" is the working hide path; the
+//     close-to-tray *setting* is stored by Shell (TODO(P2) upstream
+//     hook) and shown honestly in Settings → Advanced.
 
 #pragma once
 
@@ -38,7 +41,7 @@
 namespace telim::tray {
 
 struct AccountEntry {
-    int64_t id = 0;
+    std::string id;  // AccountManager local id ("acc1"), not a TDLib id
     std::string name;
 };
 
@@ -61,7 +64,10 @@ enum class ActionKind {
 
 struct Action {
     ActionKind kind;
-    int64_t accountId = 0;
+    // AccountManager id for account actions ("" for non-account
+    // actions). The default member initializer keeps
+    // -Wmissing-field-initializers quiet at the Action{kind} sites.
+    std::string accountId{};
 };
 
 class Tray {

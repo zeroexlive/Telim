@@ -23,9 +23,8 @@
 //   * Silent send / send-when-online / scheduling are messageSendOptions
 //     fields (disableNotification, messageSchedulingStateSendWhenOnline,
 //     messageSchedulingStateSendAtDate — td_api.tl:6876-6879, 14036).
-//     The SCHEDULE action itself is a "not yet implemented" marker:
-//     choosing it must never produce a scheduled send (there is no date
-//     picker yet); main.cpp shows a toast and sends nothing.
+//     The SCHEDULE action opens the schedule-date picker (completion
+//     tranche): choosing it never schedules without a picked date.
 
 #pragma once
 
@@ -62,8 +61,10 @@ enum class MenuAction {
     kMute1Hour = 17,
     kMute8Hours = 18,
     kMute2Days = 19,
-    kMuteCustom = 20,     // needs the duration picker (not built yet)
+    kMuteCustom = 20,     // opens the custom-mute picker (completion)
     kUnmuteAction = 21,   // alias-safe unmute from the mute submenu
+    kPinMessage = 22,     // pin one message (pin confirm box)
+    kCloseSecretChat = 23,  // closeSecretChat (td_api.tl:17132)
 };
 
 struct MenuItem {
@@ -96,15 +97,14 @@ Menu messageContextMenu(const data::Message &msg, bool mine);
 
 // Mute submenu (menu/menu_mute.cpp:323-371): mute-forever toggle, preset
 // durations (default 8 hours, kMuteDurSecondsDefault = 8 * 3600), and a
-// Custom row that opens the duration picker (not built yet — the action
-// is a marker, see muteActionSeconds()).
+// Custom row that opens the duration picker (completion tranche).
 Menu muteDurationMenu(bool muted);
 
 // Composers' send-options menu (menu/menu_send.cpp FillSendMenu, rows
 // 1-3 of menu.md §3): Send silently, Schedule message, Send when
 // online. Rows are only enabled when the corresponding capability flag
-// is set. Choosing kSchedule returns the not-implemented marker —
-// main.cpp must NOT call sendText with a scheduleDate for it.
+// is set. Choosing kSchedule opens the schedule-date picker in the
+// caller (completion tranche); it never schedules without a date.
 Menu sendOptionsMenu(bool canSchedule, bool canSendWhenOnline);
 
 // --- helpers ------------------------------------------------------------
@@ -119,8 +119,9 @@ int64_t muteActionSeconds(MenuAction action);
 const char *disabledReason(const Menu &menu, MenuAction action);
 
 // Note for a send action that is not really available yet, or nullptr.
-// For kSchedule: scheduling has no date picker yet — no message is
-// scheduled, ever, from this action.
+// All three send-options rows are implemented now (completion tranche:
+// silent send, schedule picker, send-when-online), so this always
+// returns nullptr — kept for callers that probe it.
 const char *sendActionNote(MenuAction action);
 
 // --- rendering ----------------------------------------------------------

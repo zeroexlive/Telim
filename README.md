@@ -96,9 +96,7 @@ Built 2026-12-09 on top of core messaging (local only, not pushed):
   egress, then a real photo/video download through the range watcher.
 
 **Deferred (not dropped):** video/audio timelines in the editor (P3);
-animated/GIF export and the 10 MB GIF gate; MPRIS system media controls
-(dbus-1 is present, but a full `org.mpris.MediaPlayer2` service is a
-separate subsystem — deferred, not faked); theme preview mode and poll
+animated/GIF export and the 10 MB GIF gate; theme preview mode and poll
 voting in the viewer; live-stream view (custom media-engine P3 work
 shared with `calls/`); OCR text recognition (platform work, no TDLib
 equivalent); in-chat search; reactions sending (display only).
@@ -422,7 +420,7 @@ mandatory, not optional.
   shared-media tabs); still open in P2: reactions sending,
   stickers/emoji/GIFs, folders, archive action (no TDLib function in
   1.8.71), contacts, notifications, settings, scheduled messages,
-  polls, bots/inline, saved messages, secret chats.
+  polls, bots/inline, saved messages.
 - **Fluid — Telegram Fluid redesign (done 2026-12-08, on top of P1):**
   4-column layout, Fluid themes, rail + tabs + PINNED/RECENT, inspector,
   per-chat drafts, working appearance settings. Verified headless at
@@ -430,7 +428,7 @@ mandatory, not optional.
   members/media content and full Settings screens remain open (see above).
 - **P3 — Advanced & completion (mandatory):** voice/video calls, stories,
   channels admin + statistics, payments, Telegram Stars/gifts, wallet
-  (TON), Instant View, Passport, data export, multi-account, themes,
+  (TON), Instant View, Passport, data export, themes,
   translation/transcription, business features, Web Apps/games, updater,
   test harness — every remaining section, including the three custom items
   above.

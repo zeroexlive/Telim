@@ -55,6 +55,7 @@
 #include "data/model.h"
 #include "json.h"
 #include "ui/chat_helpers.h"
+#include "ui/completion.h"
 
 namespace telim::history {
 
@@ -136,7 +137,23 @@ struct HistoryState {
     bool pickerOpen = false;
     bool connected = false;
     int64_t editingMessageId = 0;
-    // Media rendering (P2 media tranche), wired by main.cpp:
+    // In-chat search (completion tranche, history-part-view.md §5:
+    // searchChatMessages + jump-to-date/getChatHistoryCalendar —
+    // calendar jump is UNVERIFIED: getChatHistoryCalendar exists in
+    // ApiWrap but its filter semantics are unconfirmed, so Telim jumps
+    // by message id only) + jump-to-message state, shared by search
+    // results, the pinned bar and global-search rows.
+    completion::ChatSearchState search;
+    int64_t searchChatId = 0;  // chat the search state belongs to
+    int64_t jumpToMessageId = 0;  // pending scroll target (0 = none)
+    int64_t highlightMessageId = 0;  // current jump/search target
+    int64_t jumpHistoryRequestedFor = 0;  // target already paged for
+    // GIF tab data for the picker (owned by main.cpp): the live query
+    // state + resolved bot. Null until main.cpp wires it (picker then
+    // shows the GIF tab with mock rows only in mock mode).
+    completion::GifTabState *gifTab = nullptr;
+    // Live-search debounce clock (ms since epoch) for the query field.
+    int64_t searchLastChangeMs = 0;
     // mediaThumbnailFor returns a CACHED cui_texture for a message's
     // media (0 when not downloaded / not an image). The cache lives in
     // main.cpp because cui_image_load decodes from disk on every call
@@ -195,6 +212,17 @@ struct HistoryAction {
     int64_t sendEditMessageId = 0;  // message id when sendIsEdit
     chathelpers::KeyboardAction keyboardAction;  // bot-keyboard press
     int64_t keyboardMessageId = 0;  // message the keyboard belongs to
+    // Completion tranche: the composer's send-options ("⋯") menu choice
+    // (a MenuAction: kSendSilent / kSchedule / kSendWhenOnline), the
+    // attach button (opens the send-files box), and a GIF-tab pick
+    // (inline result id + the query it came from, for
+    // sendInlineQueryResultMessage).
+    int sendMenuAction = 0;
+    bool attachRequested = false;
+    bool gifChosen = false;
+    std::string gifResultId;
+    int64_t gifQueryId = 0;
+    int64_t gifBotUserId = 0;
 };
 
 // Draw the message list + composer for one chat: pinned-message bar at

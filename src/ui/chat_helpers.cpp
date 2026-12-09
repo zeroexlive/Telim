@@ -200,9 +200,20 @@ std::vector<data::StickerSet> filterStickerSets(
     return out;
 }
 
+std::vector<data::StickerSet> filterMaskStickerSets(
+    const data::Session &session, const std::vector<int64_t> &setIds,
+    const std::string &query) {
+    std::vector<data::StickerSet> out;
+    for (const data::StickerSet &set : filterStickerSets(session, setIds, query)) {
+        if (set.stickerType == "stickerTypeMask") out.push_back(set);
+    }
+    return out;
+}
+
 PickerChoice drawEmojiPicker(cui_ctx *ui, data::Session &session,
                              PickerState &state,
-                             const std::vector<int64_t> &setIds) {
+                             const std::vector<int64_t> &setIds,
+                             const GifTabInput *gif) {
     PickerChoice choice;
     if (!ui || !state.open) return choice;
     bool open = state.open;
@@ -214,11 +225,11 @@ PickerChoice drawEmojiPicker(cui_ctx *ui, data::Session &session,
     }
     state.open = open;
 
-    const char *tabs[] = {"Emoji", "Stickers"};
+    const char *tabs[] = {"Emoji", "Stickers", "GIFs", "Masks"};
     int tabIndex = (int)state.tab;
     cui_segmented_opts so{};
-    if (cui_segmented_ex(ui, "picker-tabs", tabs, 2, &tabIndex, &so))
-        state.tab = tabIndex == 0 ? PickerTab::Emoji : PickerTab::Stickers;
+    if (cui_segmented_ex(ui, "picker-tabs", tabs, 4, &tabIndex, &so))
+        state.tab = (PickerTab)tabIndex;
     cui_gap(ui, 8);
     cui_search_ex(ui, "picker-search", state.search, sizeof state.search, nullptr);
 
@@ -253,11 +264,77 @@ PickerChoice drawEmojiPicker(cui_ctx *ui, data::Session &session,
             }
             cui_box_end(ui);
         }
-    } else {
+    } else if (state.tab == PickerTab::Stickers) {
         std::vector<data::StickerSet> sets = filterStickerSets(session, setIds, query);
         if (sets.empty()) {
             cui_muted(ui, query.empty() ? "No sticker sets yet"
                                         : "No sticker sets match");
+        } else {
+            for (const data::StickerSet &set : sets) {
+                cui_box row{};
+                row.dir = CUI_ROW;
+                row.gap = 8;
+                row.width = CUI_FILL;
+                row.align = CUI_ALIGN_CENTER;
+                cui_row_begin(ui, &row);
+                std::string label = set.title.empty() ? set.name : set.title;
+                label += " (" + std::to_string(set.count) + ")";
+                cui_text_opts to{};
+                to.font = CUI_FONT_BODY;
+                cui_text_ex(ui, label.c_str(), &to);
+                cui_spacer(ui);
+                cui_button_opts bo{};
+                if (cui_button_ex(ui, "Choose", &bo)) {
+                    choice.chosen = true;
+                    choice.isSticker = true;
+                    choice.stickerSetId = set.id;
+                    choice.stickerSetName = label;
+                }
+                cui_box_end(ui);
+            }
+        }
+    } else if (state.tab == PickerTab::Gifs) {
+        // GIFs tab (chat_helpers.md §2.4: grid of GIFs from inline-bot
+        // results plus the user's saved GIFs; saved GIFs need
+        // getSavedAnimations plumbing — not built, see the header).
+        // Results arrive from the caller's GifTabInput (live inline
+        // query or mock rows); a row click sends the result.
+        if (gif && gif->loading) {
+            cui_muted(ui, "Searching GIFs…");
+        } else if (!gif || !gif->results || gif->results->empty()) {
+            cui_muted(ui, query.empty()
+                              ? "Type to search GIFs"
+                              : "No GIFs found");
+        } else {
+            for (const inline_bots::InlineResult &r : *gif->results) {
+                if (!r.valid) continue;
+                cui_box row{};
+                row.dir = CUI_ROW;
+                row.gap = 8;
+                row.width = CUI_FILL;
+                row.align = CUI_ALIGN_CENTER;
+                cui_row_begin(ui, &row);
+                std::string label = r.title.empty() ? "GIF" : r.title;
+                if (!r.description.empty()) label += " — " + r.description;
+                cui_text_opts to{};
+                to.font = CUI_FONT_BODY;
+                cui_text_ex(ui, label.c_str(), &to);
+                cui_spacer(ui);
+                cui_button_opts bo{};
+                if (cui_button_ex(ui, "Send", &bo)) {
+                    choice.chosen = true;
+                    choice.isGif = true;
+                    choice.gifResultId = r.id;
+                }
+                cui_box_end(ui);
+            }
+        }
+    } else {  // Masks tab: mask sticker sets only.
+        std::vector<data::StickerSet> sets =
+            filterMaskStickerSets(session, setIds, query);
+        if (sets.empty()) {
+            cui_muted(ui, query.empty() ? "No mask sets yet"
+                                        : "No mask sets match");
         } else {
             for (const data::StickerSet &set : sets) {
                 cui_box row{};
