@@ -86,6 +86,15 @@ target_sources(telim PRIVATE
                src/ui/menu.cpp
                src/ui/boxes/peer_list_box.cpp)
 
+# Profiles + settings tranche (info panes, settings screens, profile
+# parsing, local settings store).
+target_sources(telim PRIVATE
+               src/data/profile.cpp
+               src/data/settings_store.cpp
+               src/ui/settings.cpp
+               src/ui/info.cpp
+               src/ui/info_stats.cpp)
+
 # Tests — hand-compiled before this tranche; now CTest targets so
 # `ctest` in the build dir runs them all. Each test compiles the
 # sources it needs (see the compile command in each test file's
@@ -93,7 +102,8 @@ target_sources(telim PRIVATE
 include(CTest)
 if(BUILD_TESTING)
     add_executable(test_foundation tests/test_foundation.cpp
-                   src/data/model.cpp src/api/managers.cpp
+                   src/data/model.cpp src/data/profile.cpp
+                   src/api/managers.cpp
                    src/apiwrap/api_wrap.cpp src/tdlib_client.cpp)
     target_include_directories(test_foundation PRIVATE src)
     target_compile_options(test_foundation PRIVATE -Wall -Wextra)
@@ -122,7 +132,8 @@ if(BUILD_TESTING)
     add_executable(test_dialogs_history tests/test_dialogs_history.cpp
                    src/ui/dialogs.cpp src/ui/history.cpp
                    src/ui/menu.cpp src/ui/chat_helpers.cpp
-                   src/data/model.cpp src/apiwrap/api_wrap.cpp
+                   src/data/model.cpp src/data/profile.cpp
+                   src/apiwrap/api_wrap.cpp
                    src/api/managers.cpp src/tdlib_client.cpp
                    src/ui/fluid/widgets.cpp src/ui/fluid/theme.cpp
                    src/ui/kit.cpp src/ui/qr.cpp)
@@ -168,4 +179,24 @@ if(BUILD_TESTING)
     target_compile_options(test_editor PRIVATE -Wall -Wextra)
     target_link_libraries(test_editor PRIVATE cui::cui)
     add_test(NAME editor COMMAND test_editor)
+
+    # Profiles + settings tranche: settings index/deep links, store
+    # round-trip, member lists, statistics parse + XLSX export,
+    # archive-band count, edit-draft stash. No display needed.
+    add_executable(test_profiles_settings tests/test_profiles_settings.cpp
+                   src/data/model.cpp src/data/profile.cpp
+                   src/data/settings_store.cpp src/ui/settings.cpp
+                   src/ui/info_stats.cpp src/ui/history.cpp
+                   src/ui/dialogs.cpp src/ui/shell.cpp src/ui/menu.cpp
+                   src/ui/chat_helpers.cpp
+                   src/api/managers.cpp src/apiwrap/api_wrap.cpp
+                   src/tdlib_client.cpp src/ui/fluid/widgets.cpp
+                   src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp)
+    target_include_directories(test_profiles_settings PRIVATE src)
+    target_compile_options(test_profiles_settings PRIVATE -Wall -Wextra)
+    target_link_libraries(test_profiles_settings PRIVATE cui::cui)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_profiles_settings PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME profiles_settings COMMAND test_profiles_settings)
 endif()

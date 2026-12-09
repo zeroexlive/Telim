@@ -271,6 +271,14 @@ int64_t ChatFiltersManager::createChatFolder(const Json &folder) {
     return td_.send(r);
 }
 
+int64_t ChatFiltersManager::editChatFolder(int32_t folderId,
+                                           const Json &folder) {
+    Json r = req("editChatFolder");
+    r.set("chat_folder_id", Json::makeInt(folderId));
+    r.set("folder", folder);
+    return td_.send(r);
+}
+
 int64_t ChatFiltersManager::getChatFolder(int32_t folderId) {
     Json r = req("getChatFolder");
     r.set("chat_folder_id", Json::makeInt(folderId));
@@ -932,6 +940,505 @@ int64_t ReactionsManager::viewMessages(int64_t chatId,
     r.set("message_ids", int64Array(messageIds));
     r.set("source", source);
     r.set("force_read", Json::makeBool(forceRead));
+    return td_.send(r);
+}
+
+// ---------------------------------------------------------------- info
+// tdesktop info/ + statistics/.
+
+int64_t InfoManager::getUserFullInfo(int64_t userId) {
+    Json r = req("getUserFullInfo");
+    r.set("user_id", Json::makeInt(userId));
+    return td_.send(r);
+}
+
+int64_t InfoManager::getSupergroupMembers(int64_t supergroupId,
+                                          const Json &filter, int32_t offset,
+                                          int32_t limit) {
+    Json r = req("getSupergroupMembers");
+    r.set("supergroup_id", Json::makeInt(supergroupId));
+    r.set("filter", filter);
+    r.set("offset", Json::makeInt(offset));
+    r.set("limit", Json::makeInt(limit));
+    return td_.send(r);
+}
+
+int64_t InfoManager::searchChatMembers(int64_t chatId,
+                                       const std::string &query, int32_t limit,
+                                       const Json &filter) {
+    Json r = req("searchChatMembers");
+    r.set("chat_id", Json::makeInt(chatId));
+    r.set("query", Json::makeStr(query));
+    r.set("limit", Json::makeInt(limit));
+    r.set("filter", filter);
+    return td_.send(r);
+}
+
+int64_t InfoManager::getChatMember(int64_t chatId, const Json &memberId) {
+    Json r = req("getChatMember");
+    r.set("chat_id", Json::makeInt(chatId));
+    r.set("member_id", memberId);
+    return td_.send(r);
+}
+
+int64_t InfoManager::getChatAdministrators(int64_t chatId) {
+    Json r = req("getChatAdministrators");
+    r.set("chat_id", Json::makeInt(chatId));
+    return td_.send(r);
+}
+
+int64_t InfoManager::getGroupsInCommon(int64_t userId, int64_t offsetChatId,
+                                       int32_t limit) {
+    Json r = req("getGroupsInCommon");
+    r.set("user_id", Json::makeInt(userId));
+    r.set("offset_chat_id", Json::makeInt(offsetChatId));
+    r.set("limit", Json::makeInt(limit));
+    return td_.send(r);
+}
+
+int64_t InfoManager::getChatSimilarChats(int64_t chatId) {
+    Json r = req("getChatSimilarChats");
+    r.set("chat_id", Json::makeInt(chatId));
+    return td_.send(r);
+}
+
+int64_t InfoManager::getChatSimilarChatCount(int64_t chatId,
+                                             bool returnLocal) {
+    Json r = req("getChatSimilarChatCount");
+    r.set("chat_id", Json::makeInt(chatId));
+    r.set("return_local", Json::makeBool(returnLocal));
+    return td_.send(r);
+}
+
+int64_t InfoManager::getChatStatistics(int64_t chatId, bool isDark) {
+    Json r = req("getChatStatistics");
+    r.set("chat_id", Json::makeInt(chatId));
+    r.set("is_dark", Json::makeBool(isDark));
+    return td_.send(r);
+}
+
+int64_t InfoManager::getMessageStatistics(int64_t chatId, int64_t messageId,
+                                          bool isDark) {
+    Json r = req("getMessageStatistics");
+    r.set("chat_id", Json::makeInt(chatId));
+    r.set("message_id", Json::makeInt(messageId));
+    r.set("is_dark", Json::makeBool(isDark));
+    return td_.send(r);
+}
+
+int64_t InfoManager::getStatisticalGraph(int64_t chatId,
+                                         const std::string &token, int64_t x) {
+    Json r = req("getStatisticalGraph");
+    r.set("chat_id", Json::makeInt(chatId));
+    r.set("token", Json::makeStr(token));
+    r.set("x", Json::makeInt(x));
+    return td_.send(r);
+}
+
+int64_t InfoManager::getChatRevenueStatistics(int64_t chatId, bool isDark) {
+    Json r = req("getChatRevenueStatistics");
+    r.set("chat_id", Json::makeInt(chatId));
+    r.set("is_dark", Json::makeBool(isDark));
+    return td_.send(r);
+}
+
+int64_t InfoManager::getGramRevenueStatistics(bool isDark) {
+    Json r = req("getGramRevenueStatistics");
+    r.set("is_dark", Json::makeBool(isDark));
+    return td_.send(r);
+}
+
+int64_t InfoManager::getChatBoosts(int64_t chatId, bool onlyGiftCodes,
+                                   const std::string &offset, int32_t limit) {
+    Json r = req("getChatBoosts");
+    r.set("chat_id", Json::makeInt(chatId));
+    r.set("only_gift_codes", Json::makeBool(onlyGiftCodes));
+    r.set("offset", Json::makeStr(offset));
+    r.set("limit", Json::makeInt(limit));
+    return td_.send(r);
+}
+
+int64_t InfoManager::getChatBoostStatus(int64_t chatId) {
+    Json r = req("getChatBoostStatus");
+    r.set("chat_id", Json::makeInt(chatId));
+    return td_.send(r);
+}
+
+int64_t InfoManager::getChatBoostLink(int64_t chatId) {
+    Json r = req("getChatBoostLink");
+    r.set("chat_id", Json::makeInt(chatId));
+    return td_.send(r);
+}
+
+int64_t InfoManager::getChatBoostLevelFeatures(bool isChannel, int32_t level) {
+    Json r = req("getChatBoostLevelFeatures");
+    r.set("is_channel", Json::makeBool(isChannel));
+    r.set("level", Json::makeInt(level));
+    return td_.send(r);
+}
+
+int64_t InfoManager::processChatJoinRequest(int64_t chatId, int64_t userId,
+                                            bool approve) {
+    Json r = req("processChatJoinRequest");
+    r.set("chat_id", Json::makeInt(chatId));
+    r.set("user_id", Json::makeInt(userId));
+    r.set("approve", Json::makeBool(approve));
+    return td_.send(r);
+}
+
+int64_t InfoManager::getChatStoryAlbums(int64_t chatId) {
+    Json r = req("getChatStoryAlbums");
+    r.set("chat_id", Json::makeInt(chatId));
+    return td_.send(r);
+}
+
+int64_t InfoManager::getStoryAlbumStories(int64_t chatId, int32_t storyAlbumId,
+                                          int32_t offset, int32_t limit) {
+    Json r = req("getStoryAlbumStories");
+    r.set("chat_id", Json::makeInt(chatId));
+    r.set("story_album_id", Json::makeInt(storyAlbumId));
+    r.set("offset", Json::makeInt(offset));
+    r.set("limit", Json::makeInt(limit));
+    return td_.send(r);
+}
+
+int64_t InfoManager::setMainProfileTab(const Json &mainProfileTab) {
+    Json r = req("setMainProfileTab");
+    r.set("main_profile_tab", mainProfileTab);
+    return td_.send(r);
+}
+
+int64_t InfoManager::setSupergroupMainProfileTab(int64_t supergroupId,
+                                                  const Json &mainProfileTab) {
+    Json r = req("setSupergroupMainProfileTab");
+    r.set("supergroup_id", Json::makeInt(supergroupId));
+    r.set("main_profile_tab", mainProfileTab);
+    return td_.send(r);
+}
+
+int64_t InfoManager::loadSavedMessagesTopics(int32_t limit) {
+    Json r = req("loadSavedMessagesTopics");
+    r.set("limit", Json::makeInt(limit));
+    return td_.send(r);
+}
+
+int64_t InfoManager::getSavedMessagesTags(int64_t savedMessagesTopicId) {
+    Json r = req("getSavedMessagesTags");
+    r.set("saved_messages_topic_id", Json::makeInt(savedMessagesTopicId));
+    return td_.send(r);
+}
+
+int64_t InfoManager::joinChat(int64_t chatId) {
+    Json r = req("joinChat");
+    r.set("chat_id", Json::makeInt(chatId));
+    return td_.send(r);
+}
+
+int64_t InfoManager::leaveChat(int64_t chatId) {
+    Json r = req("leaveChat");
+    r.set("chat_id", Json::makeInt(chatId));
+    return td_.send(r);
+}
+
+int64_t InfoManager::setBio(const std::string &bio) {
+    Json r = req("setBio");
+    r.set("bio", Json::makeStr(bio));
+    return td_.send(r);
+}
+
+int64_t InfoManager::setChatMemberStatus(int64_t chatId, const Json &memberId,
+                                         const Json &status) {
+    Json r = req("setChatMemberStatus");
+    r.set("chat_id", Json::makeInt(chatId));
+    r.set("member_id", memberId);
+    r.set("status", status);
+    return td_.send(r);
+}
+
+int64_t InfoManager::setChatAccentColor(int64_t chatId, int32_t accentColorId,
+                                        int64_t backgroundCustomEmojiId) {
+    Json r = req("setChatAccentColor");
+    r.set("chat_id", Json::makeInt(chatId));
+    r.set("accent_color_id", Json::makeInt(accentColorId));
+    r.set("background_custom_emoji_id", Json::makeInt(backgroundCustomEmojiId));
+    return td_.send(r);
+}
+
+int64_t InfoManager::setProfileAccentColor(int32_t profileAccentColorId,
+                                           int64_t profileBackgroundCustomEmojiId) {
+    Json r = req("setProfileAccentColor");
+    r.set("profile_accent_color_id", Json::makeInt(profileAccentColorId));
+    r.set("profile_background_custom_emoji_id",
+          Json::makeInt(profileBackgroundCustomEmojiId));
+    return td_.send(r);
+}
+
+int64_t InfoManager::addChatToList(int64_t chatId, const Json &chatList) {
+    Json r = req("addChatToList");
+    r.set("chat_id", Json::makeInt(chatId));
+    r.set("chat_list", chatList);
+    return td_.send(r);
+}
+
+int64_t InfoManager::setChatMessageAutoDeleteTime(
+    int64_t chatId, int32_t messageAutoDeleteTime) {
+    Json r = req("setChatMessageAutoDeleteTime");
+    r.set("chat_id", Json::makeInt(chatId));
+    r.set("message_auto_delete_time", Json::makeInt(messageAutoDeleteTime));
+    return td_.send(r);
+}
+
+// ---------------------------------------------------------------- settings
+// tdesktop settings/.
+
+int64_t SettingsManager::getActiveSessions() {
+    return td_.send(req("getActiveSessions"));
+}
+
+int64_t SettingsManager::terminateSession(int64_t sessionId) {
+    Json r = req("terminateSession");
+    r.set("session_id", Json::makeInt(sessionId));
+    return td_.send(r);
+}
+
+int64_t SettingsManager::terminateAllOtherSessions() {
+    return td_.send(req("terminateAllOtherSessions"));
+}
+
+int64_t SettingsManager::toggleSessionCanAcceptCalls(int64_t sessionId,
+                                                     bool canAcceptCalls) {
+    Json r = req("toggleSessionCanAcceptCalls");
+    r.set("session_id", Json::makeInt(sessionId));
+    r.set("can_accept_calls", Json::makeBool(canAcceptCalls));
+    return td_.send(r);
+}
+
+int64_t SettingsManager::getConnectedWebsites() {
+    return td_.send(req("getConnectedWebsites"));
+}
+
+int64_t SettingsManager::disconnectWebsite(int64_t websiteId) {
+    Json r = req("disconnectWebsite");
+    r.set("website_id", Json::makeInt(websiteId));
+    return td_.send(r);
+}
+
+int64_t SettingsManager::disconnectAllWebsites() {
+    return td_.send(req("disconnectAllWebsites"));
+}
+
+int64_t SettingsManager::getPasswordState() {
+    return td_.send(req("getPasswordState"));
+}
+
+int64_t SettingsManager::setPassword(const std::string &oldPassword,
+                                     const std::string &newPassword,
+                                     const std::string &newHint,
+                                     bool setRecoveryEmailAddress,
+                                     const std::string &newRecoveryEmailAddress) {
+    Json r = req("setPassword");
+    r.set("old_password", Json::makeStr(oldPassword));
+    r.set("new_password", Json::makeStr(newPassword));
+    r.set("new_hint", Json::makeStr(newHint));
+    r.set("set_recovery_email_address", Json::makeBool(setRecoveryEmailAddress));
+    r.set("new_recovery_email_address",
+          Json::makeStr(newRecoveryEmailAddress));
+    return td_.send(r);
+}
+
+int64_t SettingsManager::checkAuthenticationPassword(
+    const std::string &password) {
+    Json r = req("checkAuthenticationPassword");
+    r.set("password", Json::makeStr(password));
+    return td_.send(r);
+}
+
+int64_t SettingsManager::requestPasswordRecovery() {
+    return td_.send(req("requestPasswordRecovery"));
+}
+
+int64_t SettingsManager::recoverPassword(const std::string &recoveryCode,
+                                         const std::string &newPassword,
+                                         const std::string &newHint) {
+    Json r = req("recoverPassword");
+    r.set("recovery_code", Json::makeStr(recoveryCode));
+    r.set("new_password", Json::makeStr(newPassword));
+    r.set("new_hint", Json::makeStr(newHint));
+    return td_.send(r);
+}
+
+int64_t SettingsManager::resetPassword() {
+    return td_.send(req("resetPassword"));
+}
+
+int64_t SettingsManager::cancelPasswordReset() {
+    return td_.send(req("cancelPasswordReset"));
+}
+
+int64_t SettingsManager::getDefaultMessageAutoDeleteTime() {
+    return td_.send(req("getDefaultMessageAutoDeleteTime"));
+}
+
+int64_t SettingsManager::setDefaultMessageAutoDeleteTime(const Json &time) {
+    Json r = req("setDefaultMessageAutoDeleteTime");
+    r.set("message_auto_delete_time", time);
+    return td_.send(r);
+}
+
+int64_t SettingsManager::getAccountTtl() {
+    return td_.send(req("getAccountTtl"));
+}
+
+int64_t SettingsManager::setAccountTtl(const Json &ttl) {
+    Json r = req("setAccountTtl");
+    r.set("ttl", ttl);
+    return td_.send(r);
+}
+
+int64_t SettingsManager::getScopeNotificationSettings(const Json &scope) {
+    Json r = req("getScopeNotificationSettings");
+    r.set("scope", scope);
+    return td_.send(r);
+}
+
+int64_t SettingsManager::setScopeNotificationSettings(
+    const Json &scope, const Json &notificationSettings) {
+    Json r = req("setScopeNotificationSettings");
+    r.set("scope", scope);
+    r.set("notification_settings", notificationSettings);
+    return td_.send(r);
+}
+
+int64_t SettingsManager::setReactionNotificationSettings(const Json &settings) {
+    Json r = req("setReactionNotificationSettings");
+    r.set("notification_settings", settings);
+    return td_.send(r);
+}
+
+int64_t SettingsManager::getUserPrivacySettingRules(const Json &setting) {
+    Json r = req("getUserPrivacySettingRules");
+    r.set("setting", setting);
+    return td_.send(r);
+}
+
+int64_t SettingsManager::setUserPrivacySettingRules(const Json &setting,
+                                                    const Json &rules) {
+    Json r = req("setUserPrivacySettingRules");
+    r.set("setting", setting);
+    r.set("rules", rules);
+    return td_.send(r);
+}
+
+int64_t SettingsManager::getArchiveChatListSettings() {
+    return td_.send(req("getArchiveChatListSettings"));
+}
+
+int64_t SettingsManager::setArchiveChatListSettings(const Json &settings) {
+    Json r = req("setArchiveChatListSettings");
+    r.set("settings", settings);
+    return td_.send(r);
+}
+
+int64_t SettingsManager::getPremiumState() {
+    return td_.send(req("getPremiumState"));
+}
+
+int64_t SettingsManager::getAuthenticationPasskeyParameters() {
+    return td_.send(req("getAuthenticationPasskeyParameters"));
+}
+
+int64_t SettingsManager::addLoginPasskey(const std::string &clientData,
+                                         const std::string &attestationObject) {
+    Json r = req("addLoginPasskey");
+    r.set("client_data", Json::makeStr(clientData));
+    r.set("attestation_object", Json::makeStr(attestationObject));
+    return td_.send(r);
+}
+
+int64_t SettingsManager::getLoginPasskeys() {
+    return td_.send(req("getLoginPasskeys"));
+}
+
+int64_t SettingsManager::removeLoginPasskey(const std::string &passkeyId) {
+    Json r = req("removeLoginPasskey");
+    r.set("passkey_id", Json::makeStr(passkeyId));
+    return td_.send(r);
+}
+
+int64_t SettingsManager::getBusinessChatLinks() {
+    return td_.send(req("getBusinessChatLinks"));
+}
+
+int64_t SettingsManager::createBusinessChatLink(const Json &linkInfo) {
+    Json r = req("createBusinessChatLink");
+    r.set("link_info", linkInfo);
+    return td_.send(r);
+}
+
+int64_t SettingsManager::editBusinessChatLink(const std::string &link,
+                                              const Json &linkInfo) {
+    Json r = req("editBusinessChatLink");
+    r.set("link", Json::makeStr(link));
+    r.set("link_info", linkInfo);
+    return td_.send(r);
+}
+
+int64_t SettingsManager::deleteBusinessChatLink(const std::string &link) {
+    Json r = req("deleteBusinessChatLink");
+    r.set("link", Json::makeStr(link));
+    return td_.send(r);
+}
+
+int64_t SettingsManager::getBusinessConnectedBot() {
+    return td_.send(req("getBusinessConnectedBot"));
+}
+
+int64_t SettingsManager::setBusinessConnectedBot(const Json &bot) {
+    Json r = req("setBusinessConnectedBot");
+    r.set("bot", bot);
+    return td_.send(r);
+}
+
+int64_t SettingsManager::deleteBusinessConnectedBot(int64_t botUserId) {
+    Json r = req("deleteBusinessConnectedBot");
+    r.set("bot_user_id", Json::makeInt(botUserId));
+    return td_.send(r);
+}
+
+int64_t SettingsManager::setBusinessLocation(const Json &location) {
+    Json r = req("setBusinessLocation");
+    r.set("location", location);
+    return td_.send(r);
+}
+
+int64_t SettingsManager::setBusinessOpeningHours(const Json &openingHours) {
+    Json r = req("setBusinessOpeningHours");
+    r.set("opening_hours", openingHours);
+    return td_.send(r);
+}
+
+int64_t SettingsManager::setBusinessGreetingMessageSettings(
+    const Json &settings) {
+    Json r = req("setBusinessGreetingMessageSettings");
+    r.set("greeting_message_settings", settings);
+    return td_.send(r);
+}
+
+int64_t SettingsManager::setBusinessAwayMessageSettings(const Json &settings) {
+    Json r = req("setBusinessAwayMessageSettings");
+    r.set("away_message_settings", settings);
+    return td_.send(r);
+}
+
+int64_t SettingsManager::setBusinessStartPage(const Json &startPage) {
+    Json r = req("setBusinessStartPage");
+    r.set("start_page", startPage);
+    return td_.send(r);
+}
+
+int64_t SettingsManager::getBusinessFeatures(const Json &source) {
+    Json r = req("getBusinessFeatures");
+    r.set("source", source);
     return td_.send(r);
 }
 

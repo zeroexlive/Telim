@@ -143,6 +143,11 @@ struct HistoryState {
     // and must not run per frame. Unset = no thumbnails drawn.
     std::function<cui_texture(cui_ctx *ui, const data::Message &m)>
         mediaThumbnailFor;
+    // Pre-edit draft (profiles tranche polish): the composer's draft
+    // before an edit started. While editing, typing must NOT clobber
+    // the Session Local draft (saveDraftFromState is skipped), so
+    // cancel restores exactly this text — not the edited text.
+    std::string preEditDraft;
 };
 
 // Pure draft helpers (testable without CUI). restoreDraftIntoState
@@ -150,12 +155,19 @@ struct HistoryState {
 // changed, then loads the new chat's Local draft. saveDraftFromState
 // writes the buffer (or clears it when empty). clearDraftForChat
 // clears the stored Local draft and the buffer.
+// beginEditDraft stashes the composer's current draft in preEditDraft
+// and loads the message text into the buffer; cancelEditDraft restores
+// the stashed draft (the pre-edit draft, never the edited text) and
+// clears the edit state. Both are pure and testable.
 void restoreDraftIntoState(data::Session &session, int64_t chatId,
                            HistoryState &state);
 void saveDraftFromState(data::Session &session, int64_t chatId,
                         const HistoryState &state);
 void clearDraftForChat(data::Session &session, int64_t chatId,
                        HistoryState &state);
+void beginEditDraft(HistoryState &state, int64_t chatId, int64_t messageId,
+                    const std::string &messageText);
+void cancelEditDraft(HistoryState &state);
 
 // What drawHistory reports. The composer never calls ApiWrap: the text
 // to send comes back in sendText (main.cpp calls ApiWrap::sendText,

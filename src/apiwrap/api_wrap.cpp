@@ -8,6 +8,8 @@
 #include <filesystem>
 #include <random>
 
+#include "data/profile.h"
+
 namespace telim {
 
 namespace {
@@ -89,6 +91,8 @@ ApiWrap::ApiWrap(TdClient &td, data::Session &session)
     bots_ = std::make_unique<api::BotsManager>(td_);
     reactions_ = std::make_unique<api::ReactionsManager>(td_);
     files_ = std::make_unique<api::FilesManager>(td_);
+    info_ = std::make_unique<api::InfoManager>(td_);
+    settings_ = std::make_unique<api::SettingsManager>(td_);
 }
 
 bool ApiWrap::hasInflightWork() const {
@@ -288,13 +292,192 @@ int64_t ApiWrap::requestFullInfo(int64_t chatId) {
 int64_t ApiWrap::requestSupergroupFullInfo(int64_t supergroupId) {
     Json req = obj("getSupergroupFullInfo");
     req.set("supergroup_id", Json::makeInt(supergroupId));
-    return td_.send(req);
+    int64_t extra = td_.send(req);
+    pending_[extra] = "fullinfo:sg:" + std::to_string(supergroupId);
+    return extra;
 }
 
 int64_t ApiWrap::requestBasicGroupFullInfo(int64_t basicGroupId) {
     Json req = obj("getBasicGroupFullInfo");
     req.set("basic_group_id", Json::makeInt(basicGroupId));
-    return td_.send(req);
+    int64_t extra = td_.send(req);
+    pending_[extra] = "fullinfo:bg:" + std::to_string(basicGroupId);
+    return extra;
+}
+
+// ------------------------------------------------- profiles + settings (info/)
+int64_t ApiWrap::requestUserFullInfo(int64_t userId) {
+    int64_t extra = info().getUserFullInfo(userId);
+    pending_[extra] = "fullinfo:user:" + std::to_string(userId);
+    return extra;
+}
+
+int64_t ApiWrap::requestSupergroupMembers(int64_t chatId, int32_t offset,
+                                          int32_t limit) {
+    Json filter = obj("supergroupMembersFilterRecent");
+    int64_t extra = info().getSupergroupMembers(chatId, filter, offset, limit);
+    pending_[extra] = "members:" + std::to_string(chatId);
+    return extra;
+}
+
+int64_t ApiWrap::requestChatMembersSearch(int64_t chatId,
+                                          const std::string &query,
+                                          int32_t limit) {
+    Json filter = obj("chatMembersFilterMembers");
+    int64_t extra = info().searchChatMembers(chatId, query, limit, filter);
+    pending_[extra] = "members:" + std::to_string(chatId);
+    return extra;
+}
+
+int64_t ApiWrap::requestChatStatistics(int64_t chatId, bool isDark) {
+    int64_t extra = info().getChatStatistics(chatId, isDark);
+    pending_[extra] = "stats:" + std::to_string(chatId);
+    return extra;
+}
+
+int64_t ApiWrap::requestMessageStatistics(int64_t chatId, int64_t messageId) {
+    int64_t extra = info().getMessageStatistics(chatId, messageId, false);
+    pending_[extra] = "msgstats:" + std::to_string(chatId) + ":" +
+                      std::to_string(messageId);
+    return extra;
+}
+
+int64_t ApiWrap::requestChatJoinRequests(int64_t chatId) {
+    int64_t extra = invites().getChatJoinRequests(chatId, "", "", Json(), 100);
+    pending_[extra] = "joinreq:" + std::to_string(chatId);
+    return extra;
+}
+
+int64_t ApiWrap::requestSessions() {
+    int64_t extra = settings().getActiveSessions();
+    pending_[extra] = "sessions";
+    return extra;
+}
+
+int64_t ApiWrap::requestBlockedSenders() {
+    int64_t extra = getBlockedMessageSenders("blockListMain", 0, 100);
+    pending_[extra] = "blocked";
+    return extra;
+}
+
+int64_t ApiWrap::requestWebsites() {
+    int64_t extra = settings().getConnectedWebsites();
+    pending_[extra] = "websites";
+    return extra;
+}
+
+int64_t ApiWrap::requestPasswordState() {
+    int64_t extra = settings().getPasswordState();
+    pending_[extra] = "password";
+    return extra;
+}
+
+int64_t ApiWrap::requestPrivacyRules(const std::string &settingType) {
+    Json setting = obj(settingType.c_str());
+    int64_t extra = settings().getUserPrivacySettingRules(setting);
+    pending_[extra] = "privacy:" + settingType;
+    return extra;
+}
+
+int64_t ApiWrap::requestScopeNotificationSettings(
+    const std::string &scopeType) {
+    Json scope = obj(scopeType.c_str());
+    int64_t extra = settings().getScopeNotificationSettings(scope);
+    pending_[extra] = "notif:" + scopeType;
+    return extra;
+}
+
+int64_t ApiWrap::requestArchiveSettings() {
+    int64_t extra = settings().getArchiveChatListSettings();
+    pending_[extra] = "archive";
+    return extra;
+}
+
+int64_t ApiWrap::requestDefaultTtl() {
+    int64_t extra = settings().getDefaultMessageAutoDeleteTime();
+    pending_[extra] = "ttl";
+    return extra;
+}
+
+int64_t ApiWrap::requestAccountTtl() {
+    int64_t extra = settings().getAccountTtl();
+    pending_[extra] = "accountttl";
+    return extra;
+}
+
+int64_t ApiWrap::requestPremiumState() {
+    int64_t extra = settings().getPremiumState();
+    pending_[extra] = "premium";
+    return extra;
+}
+
+int64_t ApiWrap::requestPasskeys() {
+    int64_t extra = settings().getLoginPasskeys();
+    pending_[extra] = "passkeys";
+    return extra;
+}
+
+int64_t ApiWrap::requestBusinessChatLinks() {
+    int64_t extra = settings().getBusinessChatLinks();
+    pending_[extra] = "bizlinks";
+    return extra;
+}
+
+int64_t ApiWrap::requestBusinessBot() {
+    int64_t extra = settings().getBusinessConnectedBot();
+    pending_[extra] = "bizbot";
+    return extra;
+}
+
+int64_t ApiWrap::requestGroupsInCommon(int64_t userId) {
+    int64_t extra = info().getGroupsInCommon(userId, 0, 40);
+    pending_[extra] = "common:" + std::to_string(userId);
+    return extra;
+}
+
+int64_t ApiWrap::requestSimilarChats(int64_t chatId) {
+    int64_t extra = info().getChatSimilarChats(chatId);
+    pending_[extra] = "similar:" + std::to_string(chatId);
+    return extra;
+}
+
+int64_t ApiWrap::requestChatBoostStatus(int64_t chatId) {
+    int64_t extra = info().getChatBoostStatus(chatId);
+    pending_[extra] = "booststatus:" + std::to_string(chatId);
+    return extra;
+}
+
+int64_t ApiWrap::requestStoryAlbums(int64_t chatId) {
+    int64_t extra = info().getChatStoryAlbums(chatId);
+    pending_[extra] = "albums:" + std::to_string(chatId);
+    return extra;
+}
+
+int64_t ApiWrap::requestSavedTopics() {
+    int64_t extra = info().loadSavedMessagesTopics(100);
+    pending_[extra] = "savedtopics";
+    return extra;
+}
+
+int64_t ApiWrap::requestStarTransactions(const std::string &direction) {
+    // Owner = the current user (messageSenderUser with my id).
+    Json owner = obj("messageSenderUser");
+    owner.set("user_id", Json::makeInt(session_.myUserId()));
+    int64_t extra =
+        stars().getStarTransactions(owner, "", direction, "", 20);
+    pending_[extra] = "startransactions:" + direction;
+    return extra;
+}
+
+int64_t ApiWrap::requestPollVoters(int64_t chatId, int64_t messageId,
+                                   int32_t optionId, int32_t offset,
+                                   int32_t limit) {
+    int64_t extra = polls().getPollVoters(chatId, messageId, optionId, offset,
+                                          limit);
+    pending_[extra] = "pollvoters:" + std::to_string(chatId) + ":" +
+                      std::to_string(messageId) + ":" +
+                      std::to_string(optionId);
+    return extra;
 }
 
 // ---------------------------------------------------------------- history
@@ -868,6 +1051,39 @@ void ApiWrap::handleUpdates(const std::vector<Json> &updates,
         int64_t ex = extra ? extra->asInt() : 0;
 
         if (t == "error") {
+            // An info/settings request failed: record the error text
+            // for the pane (it shows an honest error state) and drop
+            // the pending tag so it is not retried silently.
+            auto pit = pending_.find(ex);
+            if (pit != pending_.end()) {
+                const std::string &tag = pit->second;
+                bool isInfoTag =
+                    tag.rfind("fullinfo:", 0) == 0 ||
+                    tag.rfind("members:", 0) == 0 ||
+                    tag.rfind("stats:", 0) == 0 ||
+                    tag.rfind("msgstats:", 0) == 0 ||
+                    tag.rfind("joinreq:", 0) == 0 ||
+                    tag.rfind("privacy:", 0) == 0 ||
+                    tag.rfind("notif:", 0) == 0 ||
+                    tag.rfind("common:", 0) == 0 ||
+                    tag.rfind("similar:", 0) == 0 ||
+                    tag.rfind("booststatus:", 0) == 0 ||
+                    tag.rfind("albums:", 0) == 0 ||
+                    tag.rfind("startransactions:", 0) == 0 ||
+                    tag.rfind("pollvoters:", 0) == 0 || tag == "sessions" ||
+                    tag == "blocked" || tag == "websites" ||
+                    tag == "password" || tag == "archive" || tag == "ttl" ||
+                    tag == "accountttl" || tag == "premium" ||
+                    tag == "passkeys" || tag == "bizlinks" ||
+                    tag == "bizbot" || tag == "savedtopics";
+                if (isInfoTag) {
+                    const Json *msg = u.find("message");
+                    liveInfo_.lastError =
+                        msg ? msg->asString() : "Request failed";
+                    liveInfo_.lastErrorExtra = ex;
+                    pending_.erase(pit);
+                }
+            }
             handleErrorResponse(u);
             continue;
         }
@@ -997,6 +1213,14 @@ void ApiWrap::handleUpdates(const std::vector<Json> &updates,
                         pending_[e2] = "chat";
                     }
                 }
+            } else if (it != pending_.end() &&
+                       it->second.rfind("common:", 0) == 0) {
+                liveInfo_.groupsInCommon = u;
+                pending_.erase(it);
+            } else if (it != pending_.end() &&
+                       it->second.rfind("similar:", 0) == 0) {
+                liveInfo_.similarChats = u;
+                pending_.erase(it);
             }
         } else if (t == "chat") {
             auto it = pending_.find(ex);
@@ -1051,6 +1275,236 @@ void ApiWrap::handleUpdates(const std::vector<Json> &updates,
             }
         } else if (t == "chatActiveStories") {
             session_.applyActiveStories(fieldInt(u, "chat_id"), u);
+        } else if (t == "userFullInfo") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() &&
+                it->second.rfind("fullinfo:user:", 0) == 0) {
+                int64_t userId =
+                    std::stoll(it->second.substr(15));
+                pending_.erase(it);
+                session_.setPeerFull(
+                    profile::peerFullFromUserFullInfo(userId, u));
+            }
+        } else if (t == "supergroupFullInfo") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() &&
+                it->second.rfind("fullinfo:sg:", 0) == 0) {
+                int64_t chatId = std::stoll(it->second.substr(13));
+                pending_.erase(it);
+                session_.setPeerFull(
+                    profile::peerFullFromSupergroupFullInfo(chatId, u));
+            }
+        } else if (t == "basicGroupFullInfo") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() &&
+                it->second.rfind("fullinfo:bg:", 0) == 0) {
+                int64_t chatId = std::stoll(it->second.substr(13));
+                pending_.erase(it);
+                session_.setPeerFull(
+                    profile::peerFullFromBasicGroupFullInfo(chatId, u));
+                // Basic groups have no getSupergroupMembers: the
+                // member list arrives inside basicGroupFullInfo
+                // (td_api.tl:3492, members:vector<chatMember>).
+                const Json *arr = u.find("members");
+                if (arr && arr->isArray()) {
+                    std::vector<data::Member> members;
+                    for (const Json &m : arr->arr)
+                        members.push_back(
+                            profile::memberFromChatMember(m, session_));
+                    session_.setMembers(chatId, std::move(members),
+                                        (int64_t)arr->arr.size());
+                }
+            }
+        } else if (t == "chatMembers") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end()) {
+                std::string tag = it->second;
+                pending_.erase(it);
+                if (tag.rfind("members:", 0) == 0) {
+                    int64_t chatId = std::stoll(tag.substr(8));
+                    std::vector<data::Member> members;
+                    const Json *arr = u.find("members");
+                    if (arr && arr->isArray())
+                        for (const Json &m : arr->arr)
+                            members.push_back(
+                                profile::memberFromChatMember(m, session_));
+                    session_.setMembers(chatId, std::move(members),
+                                        fieldInt(u, "total_count"));
+                } else if (tag.rfind("pollvoters:", 0) == 0) {
+                    // "pollvoters:<chatId>:<msgId>:<optionId>"
+                    liveInfo_.pollVoters = u;
+                    size_t c1 = tag.find(':', 11);
+                    size_t c2 = c1 == std::string::npos
+                                    ? std::string::npos
+                                    : tag.find(':', c1 + 1);
+                    if (c1 != std::string::npos &&
+                        c2 != std::string::npos) {
+                        liveInfo_.pollVotersChatId =
+                            std::stoll(tag.substr(11, c1 - 11));
+                        liveInfo_.pollVotersMessageId =
+                            std::stoll(tag.substr(c1 + 1, c2 - c1 - 1));
+                        liveInfo_.pollVotersOptionId =
+                            std::stoi(tag.substr(c2 + 1));
+                    }
+                }
+            }
+        } else if (t == "chatStatistics") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() &&
+                it->second.rfind("stats:", 0) == 0) {
+                int64_t chatId = std::stoll(it->second.substr(6));
+                pending_.erase(it);
+                // Chart titles in the note's order (info.md §10):
+                // channel 12, group 8.
+                static const std::vector<std::string> kChannelTitles = {
+                    "Member count", "Joins", "Mutes", "Views by hour",
+                    "Views by source", "Joins by source", "Language",
+                    "Message interactions", "Instant View interactions",
+                    "Reactions by emotion", "Story interactions",
+                    "Story reactions"};
+                static const std::vector<std::string> kGroupTitles = {
+                    "Member count", "Joins", "Joins by source", "Language",
+                    "Message content", "Actions", "Activity by day",
+                    "Activity by week"};
+                const data::Chat *chat = session_.chat(chatId);
+                const std::vector<std::string> &titles =
+                    (chat && chat->kind == "Channel") ? kChannelTitles
+                                                      : kGroupTitles;
+                session_.setChatStatistics(
+                    chatId,
+                    profile::statisticsFromChatStatistics(u, titles));
+            }
+        } else if (t == "messageStatistics") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() &&
+                it->second.rfind("msgstats:", 0) == 0) {
+                int64_t chatId = std::stoll(it->second.substr(9));
+                pending_.erase(it);
+                session_.setChatStatistics(
+                    chatId, profile::statisticsFromMessageStatistics(u));
+            }
+        } else if (t == "chatJoinRequests") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() &&
+                it->second.rfind("joinreq:", 0) == 0) {
+                liveInfo_.joinRequestsChatId =
+                    std::stoll(it->second.substr(8));
+                liveInfo_.joinRequests = u;
+                pending_.erase(it);
+            }
+        } else if (t == "sessions") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() && it->second == "sessions") {
+                liveInfo_.sessions = u;
+                pending_.erase(it);
+            }
+        } else if (t == "messageSenders") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() && it->second == "blocked") {
+                liveInfo_.blocked = u;
+                pending_.erase(it);
+            }
+        } else if (t == "connectedWebsites") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() && it->second == "websites") {
+                liveInfo_.websites = u;
+                pending_.erase(it);
+            }
+        } else if (t == "passwordState") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() && it->second == "password") {
+                liveInfo_.passwordState = u;
+                pending_.erase(it);
+            }
+        } else if (t == "userPrivacySettingRules") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() &&
+                it->second.rfind("privacy:", 0) == 0) {
+                liveInfo_.privacyRulesSetting = it->second.substr(8);
+                liveInfo_.privacyRules = u;
+                pending_.erase(it);
+            }
+        } else if (t == "scopeNotificationSettings") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() && it->second.rfind("notif:", 0) == 0) {
+                liveInfo_.scopeSettingsScope = it->second.substr(6);
+                liveInfo_.scopeNotificationSettings = u;
+                pending_.erase(it);
+            }
+        } else if (t == "archiveChatListSettings") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() && it->second == "archive") {
+                liveInfo_.archiveSettings = u;
+                pending_.erase(it);
+            }
+        } else if (t == "messageAutoDeleteTime") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() && it->second == "ttl") {
+                liveInfo_.defaultTtl = u;
+                pending_.erase(it);
+            }
+        } else if (t == "accountTtl") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() && it->second == "accountttl") {
+                liveInfo_.accountTtl = u;
+                pending_.erase(it);
+            }
+        } else if (t == "premiumState") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() && it->second == "premium") {
+                liveInfo_.premiumState = u;
+                pending_.erase(it);
+            }
+        } else if (t == "passkeys") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() && it->second == "passkeys") {
+                liveInfo_.passkeys = u;
+                pending_.erase(it);
+            }
+        } else if (t == "businessChatLinks") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() && it->second == "bizlinks") {
+                liveInfo_.businessChatLinks = u;
+                pending_.erase(it);
+            }
+        } else if (t == "businessConnectedBotInfo") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() && it->second == "bizbot") {
+                liveInfo_.businessBot = u;
+                pending_.erase(it);
+            }
+        } else if (t == "chatBoostStatus") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() &&
+                it->second.rfind("booststatus:", 0) == 0) {
+                liveInfo_.boostStatus = u;
+                pending_.erase(it);
+            }
+        } else if (t == "storyAlbums") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() &&
+                it->second.rfind("albums:", 0) == 0) {
+                liveInfo_.storyAlbums = u;
+                pending_.erase(it);
+            }
+        } else if (t == "starTransactions") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() &&
+                it->second.rfind("startransactions:", 0) == 0) {
+                if (it->second.find("Incoming") != std::string::npos)
+                    liveInfo_.starTransactionsIn = u;
+                else
+                    liveInfo_.starTransactionsOut = u;
+                pending_.erase(it);
+            }
+        } else if (t == "updateSavedMessagesTopic") {
+            const Json *topic = u.find("topic");
+            if (topic)
+                session_.addSavedTopic(profile::savedTopicFromTl(*topic));
+        } else if (t == "ok") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() && it->second == "savedtopics")
+                pending_.erase(it);  // topics arrive via updates
         }
         // "error" responses are handled above; authorization updates are
         // consumed by TdClient; everything else is ignored in this

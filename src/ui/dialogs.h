@@ -126,7 +126,9 @@ std::vector<const data::Chat *> visibleChats(const data::Session &session,
 std::vector<const data::Chat *> archivedChats(const data::Session &session,
                                               const DialogsState &state);
 
-// Total unread across archived chats (the number shown on the band).
+// Total unread across archived chats. NOTE: this is NOT the band
+// label — the band lists the archived chats, so its count is
+// archivedChats(...).size(). Kept for a future unread badge.
 int archivedUnreadTotal(const data::Session &session);
 
 // Badge count for one row: the plain unread-message count

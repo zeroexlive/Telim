@@ -309,6 +309,13 @@ void restoreDraftIntoState(data::Session &session, int64_t chatId,
     using telim::data::DraftKey;
     using telim::data::DraftKind;
     if (state.draftLoaded && state.draftChatId == chatId) return;
+    if (state.editingMessageId != 0) {
+        // Leaving the chat mid-edit abandons the edit: restore the
+        // pre-edit draft into the buffer FIRST, so the save below
+        // parks the real draft — not the edit text — as the Local
+        // draft of the edited chat.
+        cancelEditDraft(state);
+    }
     if (state.draftLoaded && state.draftChatId != 0 &&
         state.draftChatId != chatId) {
         // Leaving a chat: park the buffer back as that chat's draft
@@ -359,6 +366,28 @@ void clearDraftForChat(data::Session &session, int64_t chatId,
         state.draftChatId = 0;
         state.draftLoaded = false;
     }
+}
+
+void beginEditDraft(HistoryState &state, int64_t chatId, int64_t messageId,
+                    const std::string &messageText) {
+    // Stash the composer's current draft BEFORE overwriting the buffer
+    // with the message text.
+    state.preEditDraft = state.draftBuf;
+    state.editingMessageId = messageId;
+    state.editingChatId = chatId;
+    std::snprintf(state.draftBuf, sizeof state.draftBuf, "%s",
+                  messageText.c_str());
+}
+
+void cancelEditDraft(HistoryState &state) {
+    // Restore the pre-edit draft into the buffer (the Session Local
+    // draft was never clobbered: saveDraftFromState is skipped while
+    // editing, so the buffer is the only copy that matters here).
+    std::snprintf(state.draftBuf, sizeof state.draftBuf, "%s",
+                  state.preEditDraft.c_str());
+    state.preEditDraft.clear();
+    state.editingMessageId = 0;
+    state.editingChatId = 0;
 }
 
 bool applyPinnedMessageResponse(HistoryState &state, int64_t chatId,
@@ -655,11 +684,10 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
         cui_button_opts xbo{};
         xbo.tooltip = "Cancel edit";
         if (cui_icon_button_ex(ui, CUI_ICON_X, &xbo)) {
-            state.editingMessageId = 0;
-            // Restore the composer's real draft (the edit text was
-            // parked in the buffer, not the Session).
-            state.draftLoaded = false;
-            restoreDraftIntoState(session, chatId, state);
+            // Restore the composer's pre-edit draft (the edit text was
+            // parked in the buffer only — the Session Local draft was
+            // never clobbered while editing).
+            cancelEditDraft(state);
         }
         cui_box_end(ui);
     }
@@ -676,7 +704,10 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
                 size_t len = std::strlen(state.draftBuf);
                 if (len + choice.emoji.size() < sizeof state.draftBuf) {
                     std::strcat(state.draftBuf, choice.emoji.c_str());
-                    saveDraftFromState(session, chatId, state);
+                    // While editing, the buffer holds edit text — do
+                    // not let it clobber the Session Local draft.
+                    if (state.editingMessageId == 0)
+                        saveDraftFromState(session, chatId, state);
                 }
                 chathelpers::noteRecentEmoji(state.picker, choice.emoji);
             } else {
@@ -706,15 +737,32 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
     int ev = kit::field(ui, "history-composer", state.draftBuf,
                         sizeof state.draftBuf, fo);
     cui_box_end(ui);
-    if (ev & CUI_CHANGED) saveDraftFromState(session, chatId, state);
+    // While editing, the buffer holds edit text — typing must not
+    // clobber the Session Local draft (the pre-edit draft is stashed
+    // in preEditDraft and restored on cancel).
+    if (ev & CUI_CHANGED && state.editingMessageId == 0)
+        saveDraftFromState(session, chatId, state);
     if ((ev & CUI_SUBMITTED) && state.draftBuf[0] != '\0') {
+        bool isEdit = state.editingMessageId != 0;
         action.sendText = state.draftBuf;
         action.sendReplyToId = state.replyToId;
-        action.sendIsEdit = state.editingMessageId != 0;
+        action.sendIsEdit = isEdit;
         action.sendEditMessageId = state.editingMessageId;
-        clearDraftForChat(session, chatId, state);
+        if (isEdit) {
+            // The edit is sent; the composer's pre-edit draft comes
+            // back (it was never the text that was sent).
+            std::string back = state.preEditDraft;
+            state.preEditDraft.clear();
+            state.editingMessageId = 0;
+            std::snprintf(state.draftBuf, sizeof state.draftBuf, "%s",
+                          back.c_str());
+            saveDraftFromState(session, chatId, state);
+        } else {
+            clearDraftForChat(session, chatId, state);
+        }
         state.replyToId = 0;
         state.editingMessageId = 0;
+        state.preEditDraft.clear();
     }
 
     // Autocomplete popup (chat_helpers::suggest): @ mentions from the

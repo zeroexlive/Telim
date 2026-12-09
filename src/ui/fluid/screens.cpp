@@ -95,6 +95,107 @@ bool fluid_draw_inspector(cui_ctx *ui, FluidInspectorData &data, int &tab) {
         textCentered(ui, data.status, CUI_FONT_BODY, 13, CUI_COLOR_TEXT_SECONDARY);
     cui_box_end(ui);  // prof
 
+    // Details block (info.md §2.1): bio/description + @username.
+    if (data.details && data.details[0] != '\0')
+        text(ui, data.details, CUI_FONT_BODY, 13, CUI_COLOR_TEXT_SECONDARY,
+             false, CUI_FILL);
+    if (data.username && data.username[0] != '\0') {
+        std::string at = std::string("@") + data.username;
+        text(ui, at.c_str(), CUI_FONT_BODY, 13, CUI_COLOR_ACCENT, true,
+             CUI_FILL);
+    }
+
+    cui_separator(ui);
+
+    // Action row (info.md §2.1): max 3 buttons + More. Call only for
+    // users/bots; Mute/Unmute always; More always.
+    {
+        data.clickedMute = false;
+        data.clickedCall = false;
+        data.clickedMore = false;
+        data.clickedManage = false;
+        data.clickedInfoPane = 0;
+        cui_box row{};
+        row.dir = CUI_ROW;
+        row.width = CUI_FILL;
+        row.gap = 8;
+        cui_row_begin(ui, &row);
+        cui_button_opts bo{};
+        bo.variant = CUI_BUTTON_SECONDARY;
+        bool isUser = data.kind && (std::strcmp(data.kind, "Chat") == 0 ||
+                                    std::strcmp(data.kind, "Bot") == 0);
+        if (isUser && cui_button_ex(ui, "Call", &bo)) data.clickedCall = true;
+        if (cui_button_ex(ui, data.isMuted ? "Unmute" : "Mute", &bo))
+            data.clickedMute = true;
+        if (data.canManage && cui_button_ex(ui, "Manage", &bo))
+            data.clickedManage = true;
+        if (cui_button_ex(ui, "More", &bo)) data.clickedMore = true;
+        cui_box_end(ui);
+    }
+
+    cui_separator(ui);
+
+    // Inline members (info.md §2.2): capped at 5 (kMembersInlineMax).
+    // The full list opens from "View all".
+    if (data.inlineMembers && !data.inlineMembers->empty()) {
+        text(ui, "Members", CUI_FONT_MEDIUM, 13, CUI_COLOR_FOREGROUND, true,
+             CUI_FILL);
+        for (const telim::data::Member &m : *data.inlineMembers) {
+            cui_box row{};
+            row.dir = CUI_ROW;
+            row.width = CUI_FILL;
+            row.gap = 8;
+            row.align = CUI_ALIGN_CENTER;
+            cui_row_begin(ui, &row);
+            cui_avatar_opts ao{};
+            ao.size = 32;
+            std::string mname = m.name.empty()
+                                    ? "User " + std::to_string(m.userId)
+                                    : m.name;
+            cui_avatar_ex(ui, mname.c_str(), &ao);
+            text(ui, mname.c_str(), CUI_FONT_BODY, 13,
+                 CUI_COLOR_FOREGROUND, true, CUI_FILL);
+            cui_box_end(ui);
+        }
+        if (data.memberTotalCount > (int)data.inlineMembers->size()) {
+            cui_button_opts bo{};
+            bo.variant = CUI_BUTTON_GHOST;
+            std::string label = "View all " +
+                                std::to_string(data.memberTotalCount) +
+                                " members";
+            if (cui_button_ex(ui, label.c_str(), &bo))
+                data.clickedInfoPane = 1;
+        }
+        cui_separator(ui);
+    }
+
+    // Tab strip (info.md §7.1, tabs presentation): the full panes
+    // open as dialogs from here.
+    {
+        text(ui, "Info", CUI_FONT_MEDIUM, 13, CUI_COLOR_FOREGROUND, true,
+             CUI_FILL);
+        const char *panes[] = {"Members", "Stories", "Gifts",
+                               "Stats", "Requests", "Downloads"};
+        // Two rows of three: six ghost buttons do not fit the
+        // inspector width in a single row (labels truncated). The
+        // second row uses the short "Stats" label — "Statistics"
+        // truncates even three-across.
+        for (int r = 0; r < 2; r++) {
+            cui_box row{};
+            row.dir = CUI_ROW;
+            row.width = CUI_FILL;
+            row.gap = 6;
+            cui_row_begin(ui, &row);
+            for (int i = 0; i < 3; i++) {
+                cui_button_opts bo{};
+                bo.variant = CUI_BUTTON_GHOST;
+                if (cui_button_ex(ui, panes[r * 3 + i], &bo))
+                    data.clickedInfoPane = r * 3 + i + 1;
+            }
+            cui_box_end(ui);
+        }
+    }
+
     cui_separator(ui);
 
     // Shared media tabs. P2: real entries from the caller (Session::

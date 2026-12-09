@@ -259,6 +259,9 @@ std::vector<const data::Chat *> archivedChats(const data::Session &session,
     return out;
 }
 
+// Total unread across archived chats. NOTE: the archive band label
+// does NOT use this — the band lists the archived chats, so its count
+// is archivedChats(...).size(). Kept for a future unread badge.
 int archivedUnreadTotal(const data::Session &session) {
     int total = 0;
     for (const data::Chat &chat : session.chats())
@@ -365,8 +368,12 @@ DialogsAction drawDialogs(cui_ctx *ui, data::Session &session,
         band.radius = 8;
         cui_row_begin(ui, &band);
         char label[64];
+        // POLISH (profiles tranche): the band lists the archived chats,
+        // so the count is the number of chats in the band — not the
+        // unread total (which is 0 when the archived chats are all
+        // read, e.g. Music Channel).
         std::snprintf(label, sizeof label, "Archived Chats (%d)",
-                      archivedUnreadTotal(session));
+                      (int)archived.size());
         cui_button_opts bo{};
         bo.variant = CUI_BUTTON_GHOST;
         bo.size = CUI_SIZE_SM;

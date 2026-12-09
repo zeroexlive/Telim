@@ -1346,11 +1346,83 @@ void Session::clear() {
     bots_.clear();
     options_.clear();
     sendingToTemp_.clear();
+    peerFull_.clear();
+    members_.clear();
+    memberTotalCounts_.clear();
+    statistics_.clear();
+    savedTopics_.clear();
     myUserId_ = 0;
     isPremium_ = false;
     stealth_ = StealthMode{};
     nextTempId_ = -1;
     bus_.publish(Event{EventType::SessionCleared, 0, 0, 0, ""});
+}
+
+// ------------------------------------------------- profiles / members / stats
+void Session::setPeerFull(PeerFull full) {
+    int64_t id = full.peerId;
+    peerFull_[id] = std::move(full);
+    bus_.publish(Event{EventType::ProfileUpdated, id, 0, 0, ""});
+}
+
+const PeerFull *Session::peerFull(int64_t peerId) const {
+    auto it = peerFull_.find(peerId);
+    return it == peerFull_.end() ? nullptr : &it->second;
+}
+
+void Session::setMembers(int64_t chatId, std::vector<Member> members,
+                         int64_t totalCount) {
+    members_[chatId] = std::move(members);
+    memberTotalCounts_[chatId] = totalCount;
+    bus_.publish(
+        Event{EventType::MembersUpdated, chatId, totalCount, 0, ""});
+}
+
+const std::vector<Member> &Session::members(int64_t chatId) const {
+    static const std::vector<Member> empty;
+    auto it = members_.find(chatId);
+    return it == members_.end() ? empty : it->second;
+}
+
+int64_t Session::memberTotalCount(int64_t chatId) const {
+    auto it = memberTotalCounts_.find(chatId);
+    return it == memberTotalCounts_.end() ? 0 : it->second;
+}
+
+bool Session::membersLoaded(int64_t chatId) const {
+    return members_.find(chatId) != members_.end();
+}
+
+void Session::setChatStatistics(int64_t chatId, ChatStatistics stats) {
+    statistics_[chatId] = std::move(stats);
+    bus_.publish(Event{EventType::StatisticsUpdated, chatId, 0, 0, ""});
+}
+
+const ChatStatistics *Session::chatStatistics(int64_t chatId) const {
+    auto it = statistics_.find(chatId);
+    return it == statistics_.end() ? nullptr : &it->second;
+}
+
+std::vector<Session::FileProgress> Session::allFileProgress() const {
+    std::vector<FileProgress> out;
+    out.reserve(fileProgress_.size());
+    for (const auto &kv : fileProgress_) out.push_back(kv.second);
+    return out;
+}
+
+void Session::addSavedTopic(SavedTopic topic) {
+    for (SavedTopic &t : savedTopics_)
+        if (t.id == topic.id) {
+            t = topic;
+            bus_.publish(Event{EventType::SavedTopicsUpdated, topic.id, 0, 0, ""});
+            return;
+        }
+    savedTopics_.push_back(topic);
+    bus_.publish(Event{EventType::SavedTopicsUpdated, topic.id, 0, 0, ""});
+}
+
+const std::vector<SavedTopic> &Session::savedTopics() const {
+    return savedTopics_;
 }
 
 }  // namespace telim::data

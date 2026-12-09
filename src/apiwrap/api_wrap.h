@@ -138,6 +138,9 @@ public:
     api::BotsManager &bots() { return *bots_; }
     api::ReactionsManager &reactions() { return *reactions_; }
     api::FilesManager &files() { return *files_; }
+    // Profiles + settings tranche (info/ + settings/).
+    api::InfoManager &info() { return *info_; }
+    api::SettingsManager &settings() { return *settings_; }
 
     data::Session &session() { return session_; }
     TdClient &client() { return td_; }
@@ -172,6 +175,93 @@ public:
     int64_t requestFullInfo(int64_t chatId);  // getChat (+ full info)
     int64_t requestSupergroupFullInfo(int64_t supergroupId);
     int64_t requestBasicGroupFullInfo(int64_t basicGroupId);
+    // Profiles + settings tranche: tagged requests whose responses
+    // land in the Session (full info / members / statistics) or in
+    // LiveInfo below (settings lists). Tags: "fullinfo:user:<id>" /
+    // "fullinfo:sg:<id>" / "fullinfo:bg:<id>" / "members:<chatId>" /
+    // "stats:<chatId>" / "msgstats:<chatId>:<msgId>" /
+    // "joinreq:<chatId>" / "sessions" / "blocked" / "websites" /
+    // "password" / "privacy:<setting>" / "notif:<scope>" /
+    // "archive" / "ttl" / "accountttl" / "premium" / "passkeys" /
+    // "bizlinks" / "bizbot" / "common:<userId>" / "similar:<chatId>" /
+    // "boosts:<chatId>" / "booststatus:<chatId>" / "albums:<chatId>" /
+    // "savedtopics" / "pollvoters:<chatId>:<msgId>:<optionId>".
+    int64_t requestUserFullInfo(int64_t userId);
+    int64_t requestSupergroupMembers(int64_t chatId, int32_t offset = 0,
+                                     int32_t limit = 200);
+    int64_t requestChatMembersSearch(int64_t chatId, const std::string &query,
+                                     int32_t limit = 50);
+    int64_t requestChatStatistics(int64_t chatId, bool isDark = false);
+    int64_t requestMessageStatistics(int64_t chatId, int64_t messageId);
+    int64_t requestChatJoinRequests(int64_t chatId);
+    int64_t requestSessions();
+    int64_t requestBlockedSenders();
+    int64_t requestWebsites();
+    int64_t requestPasswordState();
+    // setting is a UserPrivacySetting @type string, e.g.
+    // "userPrivacySettingShowStatus".
+    int64_t requestPrivacyRules(const std::string &settingType);
+    // scope is a NotificationSettingsScope @type string, e.g.
+    // "notificationSettingsScopePrivateChats".
+    int64_t requestScopeNotificationSettings(const std::string &scopeType);
+    int64_t requestArchiveSettings();
+    int64_t requestDefaultTtl();
+    int64_t requestAccountTtl();
+    int64_t requestPremiumState();
+    int64_t requestPasskeys();
+    int64_t requestBusinessChatLinks();
+    int64_t requestBusinessBot();
+    int64_t requestGroupsInCommon(int64_t userId);
+    int64_t requestSimilarChats(int64_t chatId);
+    int64_t requestChatBoostStatus(int64_t chatId);
+    int64_t requestStoryAlbums(int64_t chatId);
+    int64_t requestSavedTopics();
+    // direction: "transactionDirectionIncoming" /
+    // "transactionDirectionOutgoing" — there is no "all" direction in
+    // td_api.tl, so the Credits screen fetches both and merges.
+    int64_t requestStarTransactions(const std::string &direction);
+    int64_t requestPollVoters(int64_t chatId, int64_t messageId,
+                              int32_t optionId, int32_t offset = 0,
+                              int32_t limit = 50);
+
+    // Last live responses for the settings/info panes (async: a
+    // request fills its field; the UI reads it and shows Loading…
+    // until the field is set). Mock mode seeds these from mock data
+    // in main.cpp, so the screens render identically offline.
+    struct LiveInfo {
+        Json sessions;              // "sessions" object or null
+        Json blocked;               // "messageSenders" object or null
+        Json websites;              // "connectedWebsites" or null
+        Json passwordState;         // "passwordState" or null
+        Json privacyRules;          // "userPrivacySettingRules" or null
+        std::string privacyRulesSetting;  // the setting just fetched
+        Json scopeNotificationSettings;   // "scopeNotificationSettings"
+        std::string scopeSettingsScope;   // the scope just fetched
+        Json archiveSettings;       // "archiveChatListSettings" or null
+        Json defaultTtl;            // "messageAutoDeleteTime" or null
+        Json accountTtl;            // "accountTtl" or null
+        Json premiumState;          // "premiumState" or null
+        Json passkeys;              // "passkeys" or null
+        Json businessChatLinks;     // "businessChatLinks" or null
+        Json businessBot;           // "businessConnectedBotInfo" or null
+        Json joinRequests;          // "chatJoinRequests" or null
+        int64_t joinRequestsChatId = 0;
+        Json groupsInCommon;        // "chats" or null
+        Json similarChats;          // "chats" or null
+        Json boostStatus;           // "chatBoostStatus" or null
+        Json storyAlbums;           // "storyAlbums" or null
+        Json starTransactionsIn;    // "starTransactions" (incoming)
+        Json starTransactionsOut;   // "starTransactions" (outgoing)
+        Json pollVoters;            // "chatMembers" or null
+        int64_t pollVotersChatId = 0;
+        int64_t pollVotersMessageId = 0;
+        int32_t pollVotersOptionId = 0;
+        // Last error text of a failed info/settings request ("" = none).
+        std::string lastError;
+        int64_t lastErrorExtra = 0;
+    };
+    const LiveInfo &liveInfo() const { return liveInfo_; }
+    LiveInfo &liveInfo() { return liveInfo_; }
 
     // --- history --------------------------------------------------------
     int64_t requestHistory(int64_t chatId, int64_t fromMessageId, int limit);
@@ -289,10 +379,13 @@ private:
     std::unique_ptr<api::BotsManager> bots_;
     std::unique_ptr<api::ReactionsManager> reactions_;
     std::unique_ptr<api::FilesManager> files_;
+    std::unique_ptr<api::InfoManager> info_;
+    std::unique_ptr<api::SettingsManager> settings_;
 
     // @extra -> tag: "chats" | "chat" | "history:<id>" |
     // "album:<albumId>" | "send:<sendingId>" | "folder:<id>" | ...
     std::map<int64_t, std::string> pending_;
+    LiveInfo liveInfo_;  // last info/settings responses (see above)
     std::map<int64_t, std::string> pendingSends_;  // @extra -> sendingId
     struct AlbumRecord {
         int64_t chatId = 0;

@@ -45,6 +45,8 @@
 
 #include "apiwrap/api_wrap.h"
 #include "data/model.h"
+#include "data/profile.h"
+#include "data/settings_store.h"
 #include "media/audio.h"
 #include "media/ffmpeg_util.h"
 #include "tdlib_client.h"
@@ -58,11 +60,14 @@
 #include "ui/fluid/theme.h"
 #include "ui/fluid/widgets.h"
 #include "ui/history.h"
+#include "ui/info.h"
+#include "ui/info_stats.h"
 #include "ui/kit.h"
 #include "ui/media_viewer.h"
 #include "ui/menu.h"
 #include "ui/player_bar.h"
 #include "ui/qr.h"
+#include "ui/settings.h"
 #include "ui/shell.h"
 #include "ui/stories.h"
 #include "ui/tray.h"
@@ -409,6 +414,282 @@ void seedMockData() {
         mockStory(2, "storyContentVideo", F + "video.mp4",
                   "Three-second clip", 320, 240, 3);
     }
+
+    // Profiles + settings tranche mock data: members, full info,
+    // statistics and the LiveInfo values the settings screens read.
+    // (Live data cannot load here — the VM's egress gateway blocks
+    // direct TCP to Telegram — so the screens render from these seeds
+    // in mock mode and from TDLib responses when live.)
+    auto mockMember = [](int64_t userId, const char *name,
+                         const char *status, telim::data::Member::Role role,
+                         const char *rank) {
+        telim::data::Member m;
+        m.userId = userId;
+        m.name = name;
+        m.status = status;
+        m.role = role;
+        m.customRank = rank;
+        m.canRemove = role != telim::data::Member::Role::Owner;
+        return m;
+    };
+    g_session.setMembers(
+        -3,
+        {mockMember(101, "Mum", "online", telim::data::Member::Role::Owner,
+                    ""),
+         mockMember(102, "Dad", "last seen recently",
+                    telim::data::Member::Role::Admin, "Admin"),
+         mockMember(103, "Sara", "online", telim::data::Member::Role::Member,
+                    ""),
+         mockMember(104, "Omid", "last seen 1 hour ago",
+                    telim::data::Member::Role::Member, ""),
+         mockMember(105, "Nina", "online", telim::data::Member::Role::Member,
+                    ""),
+         mockMember(106, "Kian", "last seen yesterday",
+                    telim::data::Member::Role::Member, "")},
+        6);
+    g_session.setMembers(
+        -6,
+        {mockMember(201, "Layla", "online", telim::data::Member::Role::Owner,
+                    ""),
+         mockMember(202, "Ramin", "online", telim::data::Member::Role::Admin,
+                    "Lead"),
+         mockMember(203, "Mina", "online", telim::data::Member::Role::Member,
+                    ""),
+         mockMember(204, "Arman", "last seen recently",
+                    telim::data::Member::Role::Member, ""),
+         mockMember(205, "Diba", "online", telim::data::Member::Role::Member,
+                    ""),
+         mockMember(206, "Sina", "last seen 2 hours ago",
+                    telim::data::Member::Role::Member, ""),
+         mockMember(207, "Tara", "online", telim::data::Member::Role::Member,
+                    ""),
+         mockMember(208, "Nima", "last seen yesterday",
+                    telim::data::Member::Role::Member, ""),
+         mockMember(209, "Elham", "online", telim::data::Member::Role::Member,
+                    ""),
+         mockMember(210, "Kaveh", "last seen recently",
+                    telim::data::Member::Role::Member, ""),
+         mockMember(211, "Roya", "online", telim::data::Member::Role::Member,
+                    ""),
+         mockMember(212, "Parsa", "last seen 3 hours ago",
+                    telim::data::Member::Role::Member, "")},
+        12);
+    // Full info for Alice (-2) + the two groups + the mock account.
+    {
+        telim::data::PeerFull alice;
+        alice.peerId = -2;
+        alice.bio = "Design systems, CUI and way too many side projects.";
+        alice.usernames = {"alice"};
+        alice.phoneHidden = true;
+        g_session.setPeerFull(alice);
+        telim::data::PeerFull family;
+        family.peerId = -3;
+        family.bio = "Sunday lunch is at 1pm, don't be late.";
+        family.memberCount = 6;
+        g_session.setPeerFull(family);
+        telim::data::PeerFull news;
+        news.peerId = -4;
+        news.bio = "Official Telegram news and updates.";
+        news.memberCount = 1200000;
+        news.canGetStatistics = true;
+        g_session.setPeerFull(news);
+        // The mock account (my user): the AccountInfo screen reads
+        // peerFull(myUserId) + peer(myUserId).
+        g_session.setMyUserId(1000);
+        telim::Json me = telim::Json::makeObj();
+        me.set("@type", telim::Json::makeStr("user"));
+        me.set("id", telim::Json::makeInt(1000));
+        me.set("first_name", telim::Json::makeStr("Demo"));
+        me.set("last_name", telim::Json::makeStr("User"));
+        me.set("username", telim::Json::makeStr("demo"));
+        me.set("phone_number", telim::Json::makeStr(""));
+        telim::Json utype = telim::Json::makeObj();
+        utype.set("@type", telim::Json::makeStr("userTypeRegular"));
+        me.set("type", utype);
+        telim::Json ustatus = telim::Json::makeObj();
+        ustatus.set("@type", telim::Json::makeStr("userStatusOnline"));
+        ustatus.set("expires", telim::Json::makeInt(0));
+        me.set("status", ustatus);
+        g_session.applyUser(me);
+        telim::data::PeerFull meFull;
+        meFull.peerId = 1000;
+        meFull.bio = "Mock account — no live connection.";
+        meFull.usernames = {"demo"};
+        meFull.phoneHidden = true;
+        g_session.setPeerFull(meFull);
+    }
+    // Statistics for Telegram News (-4): overview tiles + two charts
+    // + a ranked list + recent posts.
+    {
+        telim::data::ChatStatistics stats;
+        stats.loaded = true;
+        stats.period = "Last 30 days";
+        stats.overview = {{"Members", 1200000, 1195000},
+                          {"Mean views per post", 840000, 810000},
+                          {"Mean shares per post", 12000, 11000},
+                          {"Mean reactions per post", 45000, 42000}};
+        int64_t nowMs = (int64_t)std::time(nullptr) * 1000;
+        telim::data::StatChart views;
+        views.title = "Views";
+        views.kind = "line";
+        views.lineNames = {"Views"};
+        std::vector<int64_t> viewVals;
+        for (int i = 29; i >= 0; i--) {
+            views.x.push_back(nowMs - (int64_t)i * 86400000);
+            viewVals.push_back(800000 + (int64_t)((i * 1371) % 90000));
+        }
+        views.lineValues = {viewVals};
+        telim::data::StatChart members;
+        members.title = "Members";
+        members.kind = "bar";
+        members.lineNames = {"Joined", "Left"};
+        std::vector<int64_t> joined, left;
+        for (int i = 29; i >= 0; i--) {
+            members.x.push_back(nowMs - (int64_t)i * 86400000);
+            joined.push_back(1200 + (int64_t)((i * 53) % 400));
+            left.push_back(300 + (int64_t)((i * 29) % 200));
+        }
+        members.lineValues = {joined, left};
+        stats.charts = {views, members};
+        telim::data::StatRankedRow top;
+        top.peerId = 301;
+        top.name = "Top poster";
+        top.messages = 48;
+        top.invitations = 12;
+        stats.ranked = {{"Members", {top}}};
+        telim::data::StatRecentPost post;
+        post.messageId = 2;
+        post.preview = "New: collectible gifts, improved stories and "
+                       "faster media";
+        post.views = 912000;
+        post.forwards = 15400;
+        post.reactions = 48200;
+        stats.recentPosts = {post};
+        g_session.setChatStatistics(-4, stats);
+    }
+    // Mock LiveInfo values the settings screens read.
+    {
+        telim::ApiWrap::LiveInfo &li = g_api.liveInfo();
+        auto makeSession = [](int64_t id, bool current, const char *app,
+                              const char *device, const char *platform,
+                              const char *ip) {
+            telim::Json s = telim::Json::makeObj();
+            s.set("@type", telim::Json::makeStr("session"));
+            s.set("id", telim::Json::makeInt(id));
+            s.set("is_current", telim::Json::makeBool(current));
+            s.set("api_id", telim::Json::makeInt(0));
+            s.set("application_name", telim::Json::makeStr(app));
+            s.set("application_version", telim::Json::makeStr("0.1.0"));
+            s.set("is_official_application", telim::Json::makeBool(false));
+            s.set("device_model", telim::Json::makeStr(device));
+            s.set("platform", telim::Json::makeStr(platform));
+            s.set("system_version", telim::Json::makeStr("Linux"));
+            s.set("log_in_date", telim::Json::makeInt(1700000000));
+            s.set("last_active_date", telim::Json::makeInt(1700000000));
+            s.set("ip", telim::Json::makeStr(ip));
+            s.set("country", telim::Json::makeStr("—"));
+            s.set("region", telim::Json::makeStr("—"));
+            s.set("can_accept_calls", telim::Json::makeBool(true));
+            s.set("can_accept_secret_chats", telim::Json::makeBool(false));
+            return s;
+        };
+        telim::Json sessions = telim::Json::makeObj();
+        sessions.set("@type", telim::Json::makeStr("sessions"));
+        telim::Json sessArr = telim::Json::makeArr();
+        sessArr.push(makeSession(123456, true, "Telim", "Linux Desktop",
+                                 "Linux", "127.0.0.1"));
+        sessArr.push(makeSession(789012, false, "Telegram Android",
+                                 "Pixel 8", "Android", "10.0.0.2"));
+        sessions.set("sessions", sessArr);
+        sessions.set("inactive_session_ttl_days", telim::Json::makeInt(90));
+        li.sessions = sessions;
+
+        telim::Json blocked = telim::Json::makeObj();
+        blocked.set("@type", telim::Json::makeStr("messageSenders"));
+        blocked.set("total_count", telim::Json::makeInt(1));
+        telim::Json blockedArr = telim::Json::makeArr();
+        telim::Json sender = telim::Json::makeObj();
+        sender.set("@type", telim::Json::makeStr("messageSenderUser"));
+        sender.set("user_id", telim::Json::makeInt(999));
+        blockedArr.push(sender);
+        blocked.set("senders", blockedArr);
+        li.blocked = blocked;
+
+        telim::Json websites = telim::Json::makeObj();
+        websites.set("@type", telim::Json::makeStr("connectedWebsites"));
+        telim::Json webArr = telim::Json::makeArr();
+        telim::Json site = telim::Json::makeObj();
+        site.set("@type", telim::Json::makeStr("connectedWebsite"));
+        site.set("id", telim::Json::makeInt(1));
+        site.set("domain_name", telim::Json::makeStr("example.org"));
+        site.set("bot_user_id", telim::Json::makeInt(0));
+        site.set("browser", telim::Json::makeStr("Firefox"));
+        site.set("platform", telim::Json::makeStr("Linux"));
+        site.set("log_in_date", telim::Json::makeInt(1700000000));
+        site.set("last_active_date", telim::Json::makeInt(1700000000));
+        site.set("ip", telim::Json::makeStr("10.0.0.3"));
+        site.set("location", telim::Json::makeStr("—"));
+        webArr.push(site);
+        websites.set("websites", webArr);
+        li.websites = websites;
+
+        telim::Json pw = telim::Json::makeObj();
+        pw.set("@type", telim::Json::makeStr("passwordState"));
+        pw.set("has_password", telim::Json::makeBool(false));
+        pw.set("password_hint", telim::Json::makeStr(""));
+        pw.set("has_recovery_email_address", telim::Json::makeBool(false));
+        pw.set("has_passport_data", telim::Json::makeBool(false));
+        pw.set("recovery_email_address_code_info",
+               telim::Json::makeObj());
+        pw.set("login_email_address_pattern", telim::Json::makeStr(""));
+        pw.set("pending_reset_date", telim::Json::makeInt(0));
+        li.passwordState = pw;
+
+        telim::Json premium = telim::Json::makeObj();
+        premium.set("@type", telim::Json::makeStr("premiumState"));
+        telim::Json pstate = telim::Json::makeObj();
+        pstate.set("@type",
+                   telim::Json::makeStr("premiumStateNoPaymentOption"));
+        premium.set("state", pstate);
+        li.premiumState = premium;
+
+        telim::Json passkeys = telim::Json::makeObj();
+        passkeys.set("@type", telim::Json::makeStr("passkeys"));
+        passkeys.set("passkeys", telim::Json::makeArr());
+        li.passkeys = passkeys;
+
+        telim::Json arch = telim::Json::makeObj();
+        arch.set("@type", telim::Json::makeStr("archiveChatListSettings"));
+        arch.set("archive_and_mute_new_chats_from_unknown_users",
+                 telim::Json::makeBool(true));
+        arch.set("keep_unmuted_chats_archived", telim::Json::makeBool(false));
+        arch.set("keep_chats_from_folders_archived",
+                 telim::Json::makeBool(false));
+        li.archiveSettings = arch;
+
+        telim::Json ttl = telim::Json::makeObj();
+        ttl.set("@type", telim::Json::makeStr("messageAutoDeleteTime"));
+        ttl.set("time", telim::Json::makeInt(0));
+        li.defaultTtl = ttl;
+
+        telim::Json attl = telim::Json::makeObj();
+        attl.set("@type", telim::Json::makeStr("accountTtl"));
+        attl.set("days", telim::Json::makeInt(90));
+        li.accountTtl = attl;
+
+        telim::Json bizLinks = telim::Json::makeObj();
+        bizLinks.set("@type", telim::Json::makeStr("businessChatLinks"));
+        bizLinks.set("links", telim::Json::makeArr());
+        li.businessChatLinks = bizLinks;
+    }
+    // One mock folder ("Work") so the Folders screen has a row.
+    {
+        telim::data::ChatFolder work;
+        work.id = 1;
+        work.name = "Work";
+        work.includedChatIds = {-6};
+        g_session.setFolder(work);
+    }
 }
 
 int g_selected = 1;  // Alice (mock) / first chat (live)
@@ -452,6 +733,12 @@ std::map<std::string, cui_texture> g_thumbCache;
 int64_t g_sharedRequestedChat = 0;
 int g_sharedRequestedTab = -1;
 std::vector<fluid::FluidInspectorData::SharedMediaEntry> g_sharedEntries;
+// Profiles + settings tranche: the local settings store (loaded from
+// ~/.config/telim/settings.conf at startup, saved on change), the
+// settings dialog state and the info-pane dialog state.
+telim::settings::Store g_settingsStore;
+telim::settingsui::SettingsUiState g_settingsUi;
+telim::info::InfoState g_infoState;
 
 // ---------------------------------------------------------------- Fluid state
 fluid::FluidState g_fluid;
@@ -465,6 +752,7 @@ float g_savedChatRatio = -1;
 void activateMenuRow(cui_ctx *ui, const std::string &id);
 void handleTrayAction(cui_ctx *ui, const telim::tray::Action &a);
 void selectChat(int index);  // defined with the Fluid selection helpers
+void openSharedMediaMessage(int64_t chatId, int tab, int64_t messageId);
 void pumpStreamingDownloads();  // media helpers, defined below applyUpdates
 void openEditorForPath(const std::string &path);  // media helpers, below
 
@@ -507,8 +795,6 @@ bool g_termsAgreed = false;        // registration terms agreed this run
 bool g_termsDeclineOpen = false;   // terms-decline second box
 bool g_termsDeleteOpen = false;    // terms-decline delete confirm
 bool g_logoutConfirmOpen = false;
-bool g_lockSetupOpen = false;      // set-passcode dialog
-char g_newPasscode[128] = "";
 char g_passcodeTry[128] = "";
 char g_passcodeError[128] = "";
 char g_setupEmail[128] = "";
@@ -582,6 +868,29 @@ void onSelectChatLive(int index) {
     if (!c->historyLoaded) {
         c->historyLoaded = true;
         g_api.requestHistory(c->id, 0, 50);
+    }
+    // Profiles tranche: the inspector shows the full info, the member
+    // list and (for channels/groups) the statistics. Request each once
+    // per chat; the responses land in Session (PeerFull / members /
+    // ChatStatistics) via ApiWrap::handleUpdates.
+    if (!g_session.peerFull(c->id)) {
+        if (c->kind == "Group" || c->kind == "Channel") {
+            if (c->kind == "Group")
+                g_api.requestBasicGroupFullInfo(c->id);
+            else
+                g_api.requestSupergroupFullInfo(c->id);
+        } else {
+            g_api.requestUserFullInfo(c->id);
+        }
+    }
+    if (c->kind == "Group" || c->kind == "Channel") {
+        // Channels (supergroups) use getSupergroupMembers; basic
+        // groups get their member list inside basicGroupFullInfo
+        // (requested above), so no separate members request.
+        if (c->kind == "Channel" && !g_session.membersLoaded(c->id))
+            g_api.requestSupergroupMembers(c->id, 0, 200);
+        if (!g_session.chatStatistics(c->id))
+            g_api.requestChatStatistics(c->id);
     }
 }
 
@@ -901,6 +1210,87 @@ void buildInspectorSharedMedia(cui_ctx *ui, int64_t chatId, int tab) {
     for (const auto &m : g_session.sharedMedia(chatId, tab)) addEntry(m);
 }
 
+// Build the inspector data for a chat (profiles tranche): profile
+// details from PeerFull, inline members (capped at 5) from the
+// Session member list, mute state from the chat, shared media for
+// the active tab.
+fluid::FluidInspectorData buildInspectorData(cui_ctx *ui,
+                                             const telim::data::Chat &chat) {
+    fluid::FluidInspectorData d;
+    d.title = chat.title.c_str();
+    d.kind = chat.kind.c_str();
+    d.status = chat.status.c_str();
+    d.avatarName = chat.title.c_str();
+    d.hasChat = true;
+    buildInspectorSharedMedia(ui, chat.id, g_fluid.inspectorTab);
+    d.sharedMedia = &g_sharedEntries;
+    d.sharedMediaLoading =
+        !g_mock &&
+        !g_session.sharedMediaLoaded(chat.id, g_fluid.inspectorTab);
+    const telim::data::PeerFull *full = g_session.peerFull(chat.id);
+    if (full) {
+        d.details = full->bio.c_str();
+        if (!full->usernames.empty())
+            d.username = full->usernames.front().c_str();
+        // Admin/creator: the mock marks group chats as manageable.
+        d.canManage = g_mock && (chat.kind == "Group" ||
+                                 chat.kind == "Channel");
+    }
+    d.isMuted = chat.mute == telim::data::Chat::Mute::Muted;
+    // Inline members (info.md §2.2, kMembersInlineMax = 5).
+    static std::vector<telim::data::Member> inlineMembers;
+    inlineMembers = telim::profile::inlineMembers(g_session.members(chat.id));
+    d.inlineMembers = &inlineMembers;
+    d.memberTotalCount = (int)g_session.memberTotalCount(chat.id);
+    return d;
+}
+
+// Act on the inspector's click reports (profiles tranche).
+void handleInspectorClicks(cui_ctx *ui, const fluid::FluidInspectorData &d,
+                           const telim::data::Chat &chat) {
+    if (d.clickedSharedMediaId != 0)
+        openSharedMediaMessage(chat.id, g_fluid.inspectorTab,
+                               d.clickedSharedMediaId);
+    if (d.clickedMute) {
+        bool muted = chat.mute == telim::data::Chat::Mute::Muted;
+        if (g_mock) {
+            if (telim::data::Chat *sel = g_session.chat(chat.id))
+                sel->mute = muted ? telim::data::Chat::Mute::Unmuted
+                                  : telim::data::Chat::Mute::Muted;
+        } else {
+            g_api.setChatMute(chat.id, !muted);
+        }
+    }
+    if (d.clickedCall) {
+        // Calls are the P3 track — the action row reports the tap.
+        cui_toast_ex(ui, "Calls arrive in the P3 track", nullptr);
+    }
+    if (d.clickedManage) {
+        telim::info::openPane(g_infoState, telim::info::Pane::Members,
+                              chat.id);
+    }
+    if (d.clickedMore) {
+        // "More" opens the full profile as the Members pane's parent —
+        // the full panes live in the info dialogs.
+        telim::info::openPane(g_infoState, telim::info::Pane::Members,
+                              chat.id);
+    }
+    if (d.clickedInfoPane != 0) {
+        telim::info::Pane pane = telim::info::Pane::None;
+        switch (d.clickedInfoPane) {
+            case 1: pane = telim::info::Pane::Members; break;
+            case 2: pane = telim::info::Pane::Stories; break;
+            case 3: pane = telim::info::Pane::Gifts; break;
+            case 4: pane = telim::info::Pane::Statistics; break;
+            case 5: pane = telim::info::Pane::Requests; break;
+            case 6: pane = telim::info::Pane::Downloads; break;
+            default: break;
+        }
+        if (pane != telim::info::Pane::None)
+            telim::info::openPane(g_infoState, pane, chat.id);
+    }
+}
+
 // Open the viewer for a shared-media entry the inspector reported
 // as clicked. Live mode looks the message up in
 // Session::sharedMedia; mock mode looks it up in the chat window.
@@ -1163,11 +1553,11 @@ void executeMessageMenuAction(cui_ctx *ui, int action, int64_t chatId,
             if (const telim::data::Chat *c = g_session.chat(chatId))
                 m = telim::history::findMessageInWindow(*c, messageId);
             if (!m) break;
-            g_historyState.editingMessageId = messageId;
-            g_historyState.editingChatId = chatId;
-            std::snprintf(g_historyState.draftBuf,
-                          sizeof g_historyState.draftBuf, "%s",
-                          m->text.c_str());
+            // Stash the composer's current draft before loading the
+            // message text (profiles tranche polish: cancel restores
+            // the pre-edit draft, not the edited text).
+            telim::history::beginEditDraft(g_historyState, chatId,
+                                           messageId, m->text);
             break;
         }
         case MenuAction::kDelete:
@@ -1713,26 +2103,13 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
             po.pad = 0;
             po.gap = 0;
             if (cui_popover_begin(ui, "inspector-popover", &po)) {
-                fluid::FluidInspectorData d;
-                d.title = chat.title.c_str();
-                d.kind = chat.kind.c_str();
-                d.status = chat.status.c_str();
-                d.avatarName = chat.title.c_str();
-                d.hasChat = true;
-                buildInspectorSharedMedia(ui, chat.id, g_fluid.inspectorTab);
-                d.sharedMedia = &g_sharedEntries;
-                d.sharedMediaLoading =
-                    !g_mock &&
-                    !g_session.sharedMediaLoaded(chat.id,
-                                                 g_fluid.inspectorTab);
+                fluid::FluidInspectorData d = buildInspectorData(ui, chat);
                 if (fluid::fluid_draw_inspector(ui, d, g_fluid.inspectorTab)) {
                     g_fluid.inspectorOpen = false;
                     g_fluid.save();
                     cui_popover_close(ui, "inspector-popover");
                 }
-                if (d.clickedSharedMediaId != 0)
-                    openSharedMediaMessage(chat.id, g_fluid.inspectorTab,
-                                           d.clickedSharedMediaId);
+                handleInspectorClicks(ui, d, chat);
                 cui_popover_end(ui);
             }
         }
@@ -1860,25 +2237,10 @@ void draw_inspector_column(cui_ctx *ui) {
             toggleInspector();
     } else {
         const telim::data::Chat &chat = g_session.chats()[g_selected];
-        fluid::FluidInspectorData d;
-        d.title = chat.title.c_str();
-        d.kind = chat.kind.c_str();
-        d.status = chat.status.c_str();
-        d.avatarName = chat.title.c_str();
-        d.hasChat = true;
-        // P2 media: shared-media entries for the active tab. Live mode
-        // requests the tab once per (chat, tab); the loading state is
-        // honest (no data yet, request in flight).
-        buildInspectorSharedMedia(ui, chat.id, g_fluid.inspectorTab);
-        d.sharedMedia = &g_sharedEntries;
-        d.sharedMediaLoading =
-            !g_mock && !g_session.sharedMediaLoaded(chat.id,
-                                                    g_fluid.inspectorTab);
+        fluid::FluidInspectorData d = buildInspectorData(ui, chat);
         if (fluid::fluid_draw_inspector(ui, d, g_fluid.inspectorTab))
             toggleInspector();
-        if (d.clickedSharedMediaId != 0)
-            openSharedMediaMessage(chat.id, g_fluid.inspectorTab,
-                                   d.clickedSharedMediaId);
+        handleInspectorClicks(ui, d, chat);
     }
     cui_box_end(ui);
 }
@@ -2431,89 +2793,41 @@ void clearLiveState() {
 // Real, working appearance settings only. Everything else the design
 // system lists for Settings (language, notifications, storage, account)
 // has no backend in P1/P2 and is therefore not shown as a control.
+// Profiles + settings tranche: the settings dialog is now the full
+// settings/ host (settings.md §1–2) — search-indexed, deep-linkable,
+// all screens. The old appearance-only dialog (theme + passcode +
+// auto-lock + work mode) is folded into it: theme/compact density live
+// on Main and Chat, passcode + auto-lock on the Passcode screen, work
+// mode on Advanced. The Fluid theme state stays the live source of
+// truth for the current session; the store persists the choice.
 void draw_settings(cui_ctx *ui) {
     if (!g_fluid.settingsOpen) return;
-    cui_dialog_opts do_{};
-    do_.width = 440;
-    if (!cui_dialog_begin(ui, "Settings", &g_fluid.settingsOpen, &do_)) return;
-    text(ui, "Appearance", CUI_FONT_MEDIUM, 14, CUI_COLOR_FOREGROUND, true, CUI_FILL);
-    int themeVal = g_fluid.dark ? 1 : 0;
-    cui_check_opts co{};
-    cui_radio_ex(ui, "Light", &themeVal, 0, &co);
-    cui_radio_ex(ui, "Dark", &themeVal, 1, &co);
-    if (themeVal != (g_fluid.dark ? 1 : 0)) {
-        g_fluid.dark = themeVal == 1;
+    bool open = g_fluid.settingsOpen;
+    std::string accountName = g_mock ? "Demo User" : "";
+    telim::settingsui::drawSettings(ui, g_settingsUi, open, g_session,
+                                    g_api, g_settingsStore, g_shell,
+                                    g_mock, accountName);
+    if (!open) {
+        g_fluid.settingsOpen = false;
+        g_settingsStore.save();
+    }
+    // Sync store -> Fluid (the theme toggles write the store).
+    if (g_settingsStore.dark() != g_fluid.dark) {
+        g_fluid.dark = g_settingsStore.dark();
         g_fluid.save();
     }
-    if (cui_checkbox_ex(ui, "Compact density (56px chat rows)", &g_fluid.compactDensity, &co))
+    if (g_settingsStore.compactDensity() != g_fluid.compactDensity) {
+        g_fluid.compactDensity = g_settingsStore.compactDensity();
         g_fluid.save();
-    if (cui_checkbox_ex(ui, "Reduced motion", &g_fluid.reducedMotion, &co))
-        g_fluid.save();
+    }
+}
 
-    // Passcode lock (window/ note): set or clear the local passcode.
-    text(ui, "Passcode lock", CUI_FONT_MEDIUM, 14, CUI_COLOR_FOREGROUND, true, CUI_FILL);
-    if (g_shell.hasPasscode()) {
-        text(ui, "A passcode is set. Lock Telim from the main menu.",
-             CUI_FONT_BODY, 12, CUI_COLOR_TEXT_SECONDARY, false, CUI_FILL);
-        if (draw_button(ui, "Clear passcode", false)) {
-            g_shell.setPasscode("");
-            g_lockSetupOpen = false;
-        }
-    } else {
-        if (draw_button(ui, "Set a passcode…", false)) g_lockSetupOpen = true;
-    }
-    if (g_lockSetupOpen) {
-        telim::kit::FieldOpts po{};
-        po.placeholder = "New passcode (at least 4 characters)";
-        po.password = true;
-        po.autofocus = true;
-        telim::kit::field(ui, "new-passcode", g_newPasscode, sizeof g_newPasscode, po);
-        if (draw_button(ui, "Save passcode", true) && std::strlen(g_newPasscode) >= 4) {
-            g_shell.setPasscode(g_newPasscode);
-            g_newPasscode[0] = '\0';
-            g_lockSetupOpen = false;
-            cui_toast_ex(ui, "Passcode set", nullptr);
-        }
-    }
-    // Auto-lock: 0 = off, else minutes of inactivity.
-    {
-        int minutes = g_shell.autoLockMinutes();
-        int lockVal = minutes == 0 ? 0 : minutes == 1 ? 1 : minutes == 5 ? 2 : minutes == 15 ? 3 : 4;
-        cui_radio_ex(ui, "Never lock", &lockVal, 0, &co);
-        cui_radio_ex(ui, "Lock after 1 minute", &lockVal, 1, &co);
-        cui_radio_ex(ui, "Lock after 5 minutes", &lockVal, 2, &co);
-        cui_radio_ex(ui, "Lock after 15 minutes", &lockVal, 3, &co);
-        cui_radio_ex(ui, "Lock after 1 hour", &lockVal, 4, &co);
-        int newMinutes = lockVal == 0 ? 0 : lockVal == 1 ? 1 : lockVal == 2 ? 5
-                         : lockVal == 3 ? 15 : 60;
-        if (newMinutes != minutes) g_shell.setAutoLockMinutes(newMinutes);
-    }
-    // Work mode (mainwindow/ note): where the app lives.
-    {
-        int modeVal = g_shell.workMode() == telim::shell::WorkMode::WindowAndTray ? 0
-                    : g_shell.workMode() == telim::shell::WorkMode::TrayOnly ? 1 : 2;
-        cui_radio_ex(ui, "Window and tray", &modeVal, 0, &co);
-        cui_radio_ex(ui, "Tray only (start hidden)", &modeVal, 1, &co);
-        cui_radio_ex(ui, "Window only (no tray)", &modeVal, 2, &co);
-        telim::shell::WorkMode newMode =
-            modeVal == 0 ? telim::shell::WorkMode::WindowAndTray
-            : modeVal == 1 ? telim::shell::WorkMode::TrayOnly
-                           : telim::shell::WorkMode::WindowOnly;
-        if (newMode != g_shell.workMode()) {
-            g_shell.setWorkMode(newMode);
-            if (newMode == telim::shell::WorkMode::WindowOnly) g_tray.stop();
-        }
-    }
-    // Login email (setup-email lock entry point): the server promo that
-    // asks for it is not exposed by TDLib, so it opens from here.
-    if (draw_button(ui, "Set up a login email…", false))
-        g_shell.setEmailLock(telim::shell::Shell::EmailLock::WantEmail);
-
-    text(ui,
-         "Calls, stories, folders, notification and account settings arrive "
-         "in later phases; they are not shown here until they have a backend.",
-         CUI_FONT_BODY, 12, CUI_COLOR_TEXT_SECONDARY, false, CUI_FILL);
-    cui_dialog_end(ui);
+// Info panes (info.md): the full-pane dialogs opened from the
+// inspector tab strip. Drawn whenever a pane is open, independent of
+// the settings dialog.
+void draw_info_panes(cui_ctx *ui) {
+    telim::info::drawInfoDialogs(ui, g_infoState, g_session, g_api,
+                                 g_mock);
 }
 
 // ---------------------------------------------------------------- frame
@@ -2840,12 +3154,14 @@ void frame(cui_ctx *ui, void *) {
         else
             draw_chat_layout(ui, shell);
         draw_settings(ui);
+        draw_info_panes(ui);
         cui_box_end(ui);  // root
         return;
     }
     if (!g_td.available()) {
         draw_setup(ui);
         draw_settings(ui);
+        draw_info_panes(ui);
         cui_box_end(ui);  // root
         return;
     }
@@ -2892,6 +3208,7 @@ void frame(cui_ctx *ui, void *) {
     if (g_shell.locked()) {
         draw_lock_screen(ui);
         draw_settings(ui);
+        draw_info_panes(ui);
         cui_box_end(ui);  // root
         return;
     }
@@ -2900,6 +3217,7 @@ void frame(cui_ctx *ui, void *) {
         g_shell.emailLock() == telim::shell::Shell::EmailLock::WantCode) {
         draw_setup_email_screen(ui);
         draw_settings(ui);
+        draw_info_panes(ui);
         cui_box_end(ui);  // root
         return;
     }
@@ -2958,6 +3276,7 @@ void frame(cui_ctx *ui, void *) {
     }
 
     draw_settings(ui);
+    draw_info_panes(ui);
     cui_box_end(ui);  // root
 }
 
@@ -2966,6 +3285,7 @@ void frame(cui_ctx *ui, void *) {
 int main(int argc, char **argv) {
     g_fluid.load();
     g_shell.load();
+    g_settingsStore.load();
     // Mock dev override: TELIM_LOGIN_SCREEN=qr|phone|code|code-sms|email|
     // password|registration renders that login screen with fake data.
     if (const char *ls = std::getenv("TELIM_LOGIN_SCREEN"))
@@ -2991,7 +3311,13 @@ int main(int argc, char **argv) {
     //   stories / the photo fixture).
     if (const char *dc = std::getenv("TELIM_DEBUG_CHAT")) {
         int idx = std::atoi(dc);
-        if (idx >= 0 && idx < (int)g_session.chats().size()) selectChat(idx);
+        if (idx >= 0 && idx < (int)g_session.chats().size()) {
+            selectChat(idx);
+            // selectChat is a no-op when idx is already selected, so
+            // set the selected chat id explicitly either way (the
+            // info panes and inspector read it, not g_selected).
+            g_selectedChatId = g_session.chats()[idx].id;
+        }
     }
     if (const char *di = std::getenv("TELIM_DEBUG_INSPECTOR")) {
         if (std::atoi(di) != 0) g_fluid.inspectorOpen = true;
@@ -3016,10 +3342,62 @@ int main(int argc, char **argv) {
             }
         }
     }
+    // Profiles + settings tranche dev overrides (mock mode):
+    // TELIM_DEBUG_SETTINGS=<section> opens Settings on that screen
+    // (e.g. main, privacy, chat, notifications, datastorage, calls,
+    // business, credits, folders, experimental),
+    // TELIM_DEBUG_PROFILE=<chat index> selects the chat and opens the
+    // info panel, TELIM_DEBUG_INFO=<pane> opens that info pane
+    // (members, statistics, stories, gifts, requests, downloads,
+    // polls, saved, common, similar).
+    if (const char *ds = std::getenv("TELIM_DEBUG_SETTINGS")) {
+        g_fluid.settingsOpen = true;
+        telim::settingsui::Screen s =
+            telim::settingsui::screenFromId(ds);
+        g_settingsUi.stack = {telim::settingsui::Screen::Main};
+        if (s != telim::settingsui::Screen::Main)
+            g_settingsUi.stack.push_back(s);
+    }
+    // TELIM_DEBUG_SETTINGS_SEARCH=<query> pre-fills the settings
+    // search (headless verification of the search index).
+    if (const char *ss = std::getenv("TELIM_DEBUG_SETTINGS_SEARCH")) {
+        g_fluid.settingsOpen = true;
+        std::snprintf(g_settingsUi.searchBuf,
+                      sizeof(g_settingsUi.searchBuf), "%s", ss);
+        g_settingsUi.searchQuery = ss;
+    }
+    if (const char *dp = std::getenv("TELIM_DEBUG_PROFILE")) {
+        int idx = std::atoi(dp);
+        if (idx >= 0 && idx < (int)g_session.chats().size())
+            selectChat(idx);
+        g_fluid.inspectorOpen = true;
+    }
+    if (const char *di2 = std::getenv("TELIM_DEBUG_INFO")) {
+        std::string p = di2;
+        telim::info::Pane pane = telim::info::Pane::None;
+        if (p == "members") pane = telim::info::Pane::Members;
+        else if (p == "statistics") pane = telim::info::Pane::Statistics;
+        else if (p == "stories") pane = telim::info::Pane::Stories;
+        else if (p == "gifts") pane = telim::info::Pane::Gifts;
+        else if (p == "requests") pane = telim::info::Pane::Requests;
+        else if (p == "downloads") pane = telim::info::Pane::Downloads;
+        else if (p == "polls") pane = telim::info::Pane::Polls;
+        else if (p == "saved") pane = telim::info::Pane::Saved;
+        else if (p == "common") pane = telim::info::Pane::CommonGroups;
+        else if (p == "similar") pane = telim::info::Pane::Similar;
+        if (pane != telim::info::Pane::None)
+            telim::info::openPane(g_infoState, pane, g_selectedChatId);
+    }
     cui_app_desc desc{};
     desc.title = "Telim";
     desc.width = 1440;   // Fluid reference size
     desc.height = 900;
+    // Headless verification: CUI's built-in screenshot
+    // (CUI_SCREENSHOT=<path>, CUI_SCREENSHOT_FRAMES=N, default 90)
+    // saves a PNG and quits. CUI only redraws on X events by default,
+    // so an idle headless run would never advance to the screenshot
+    // frame — force continuous rendering while it is armed.
+    if (std::getenv("CUI_SCREENSHOT")) desc.continuous = true;
     // Restore the saved window geometry (shell.conf).
     cui_window_placement savedPlacement{};
     {

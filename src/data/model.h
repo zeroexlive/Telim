@@ -97,6 +97,14 @@ enum class EventType {
                          // (messageId = tab index)
     OptionChanged,  // a TDLib option (app config / premium limit) changed
     SessionCleared,  // logout / account switch: all state dropped
+    ProfileUpdated,   // getUserFullInfo / getSupergroupFullInfo landed
+                      // (chatId = peer/chat id)
+    MembersUpdated,   // getSupergroupMembers / searchChatMembers landed
+                      // (chatId = chat id, messageId = total count)
+    StatisticsUpdated,  // getChatStatistics / getMessageStatistics landed
+                        // (chatId = chat id)
+    SavedTopicsUpdated,  // loadSavedMessagesTopics: a saved-messages
+                         // topic arrived (updateSavedMessagesTopic)
 };
 
 struct Event {
@@ -383,10 +391,145 @@ struct BotInfo {
 // One Session per logged-in account. Owns the peer cache, the chat list,
 // per-chat message windows, drafts, folders, sticker sets, stories,
 // premium options — and the event bus. All methods are UI-thread-only.
+
+// --- profiles + settings tranche (info/ + statistics/) -----------------
+// One peer's full info (info.md §2.4/§4.1): the fields the profile
+// details block shows, from getUserFullInfo / getSupergroupFullInfo /
+// getBasicGroupFullInfo.
+struct PeerFull {
+    int64_t peerId = 0;
+    std::string bio;              // user: bio; channel: description
+    std::string phone;            // user phone, "" when hidden
+    bool phoneHidden = false;
+    std::vector<std::string> usernames;  // all usernames (active first)
+    std::string link;             // public t.me/ link, "" when none
+    std::string location;         // channel location address
+    std::string birthday;         // "2000-01-15" or "" (birthdate)
+    int64_t personalChatId = 0;   // user's personal channel
+    int64_t memberCount = 0;      // supergroup: member_count
+    int64_t adminCount = 0;       // supergroup: administrator_count
+    int64_t onlineCount = 0;      // from members list, 0 = unknown
+    int64_t giftCount = 0;        // userFullInfo.gift_count
+    int64_t groupInCommonCount = 0;
+    bool canSendGift = false;
+    bool canGetStatistics = false;
+    bool canGetRevenueStatistics = false;
+    std::string mainProfileTab;   // "profileTabPosts"|"Gifts"|"Media"|… ("" = none)
+    bool isCommunity = false;     // supergroupFullInfo.community_id != 0
+    int64_t linkedChatId = 0;     // supergroup linked (discussion) chat
+    int64_t directMessagesChatId = 0;
+    std::string businessLocation;  // business_info.location.address
+    std::string businessHours;     // "09:00–18:00" summary, "" when none
+    bool hasBusinessInfo = false;
+};
+
+// One member row (info.md §2.7): userpic + name + status + tag pill +
+// optional kick. Built from getSupergroupMembers / searchChatMembers
+// (`chatMember` objects); the peer name/status come from the peer cache.
+struct Member {
+    int64_t userId = 0;
+    std::string name;       // from the peer cache ("" = unknown yet)
+    std::string status;     // presence text from the peer cache
+    bool isBot = false;
+    enum class Role { Member, Admin, Owner } role = Role::Member;
+    std::string customRank;  // admin custom title / member tag
+    bool canRemove = false;  // viewer can kick this member (caller-gated)
+    bool canEditTag = false;
+};
+
+// One chart from a `statisticalGraph` (statistics.md §4): parsed from
+// the graph's `json_data` string field — same field names as tdesktop's
+// parser (x, y, subchart.show, subchart.defaultZoom).
+struct StatChart {
+    std::string title;
+    std::string kind;  // "line" | "bar" | "stacked-bar" | "double-line"
+    std::vector<std::string> lineNames;
+    std::vector<std::vector<int64_t>> lineValues;  // per line, per point
+    std::vector<int64_t> x;                        // timestamps (ms)
+    std::string zoomToken;                         // "" = no server zoom
+    bool hasSubchart = false;
+    double defaultZoomFrom = 0.0;  // fraction 0..1 of the x range
+    double defaultZoomTo = 1.0;
+};
+
+struct StatOverviewTile {
+    std::string name;
+    int64_t value = 0;
+    int64_t previous = 0;  // 0 when the server sent no previous value
+};
+
+struct StatRankedRow {
+    int64_t peerId = 0;
+    std::string name;
+    int64_t messages = 0;
+    int64_t characters = 0;
+    int64_t deletions = 0;
+    int64_t bans = 0;
+    int64_t restrictions = 0;
+    int64_t invitations = 0;
+};
+
+struct StatRecentPost {
+    int64_t messageId = 0;
+    std::string preview;
+    int64_t views = 0;
+    int64_t forwards = 0;
+    int64_t reactions = 0;
+};
+
+// One statistics pane (info/statistics/): overview tiles, charts in
+// channel/group order, ranked lists, recent posts (10 first, 30/page).
+struct ChatStatistics {
+    bool loaded = false;
+    std::string period;  // e.g. "Last 30 days" (from the response)
+    std::vector<StatOverviewTile> overview;
+    std::vector<StatChart> charts;
+    // Ranked lists, keyed by list title ("Members" / "Admins" /
+    // "Inviters").
+    std::vector<std::pair<std::string, std::vector<StatRankedRow>>> ranked;
+    std::vector<StatRecentPost> recentPosts;
+    bool recentPostsHasMore = false;
+};
+
+// One received star gift tile (info/peer_gifts/). No TDLib function
+// exposes saved gifts in 1.8.71, so the struct exists for the pane's
+// mock data and the future wire-up; the pane shows an honest empty
+// state until then (see data/profile.h).
+struct GiftEntry {
+    std::string name;
+    int64_t stars = 0;
+    bool isUnique = false;
+    bool isLimited = false;
+    std::string collection;  // collection name, "" = All
+};
+
+// One story album (info/stories/): covered by getChatStoryAlbums etc.
+struct StoryAlbum {
+    int32_t id = 0;
+    std::string name;
+    int32_t storyCount = 0;
+};
+
+// One pending join request (info/requests_list/ + community_requests/).
+struct JoinRequest {
+    int64_t userId = 0;
+    std::string name;
+    std::string bio;
+    int64_t date = 0;
+    bool hidden = false;  // invite-only chat (community requests)
+};
+
+// One Saved Messages sublist topic (info/saved/): covered by
+// loadSavedMessagesTopics (td_api.tl:13229).
+struct SavedTopic {
+    int64_t id = 0;
+    std::string title;
+    int64_t messageCount = 0;
+};
+
 class Session {
 public:
     static constexpr int kMaxMessages = 100;  // per-chat window cap (P1)
-
     Session();  // wires PremiumLimits to the options map
 
     EventBus &bus() { return bus_; }
@@ -496,6 +639,9 @@ public:
     // --- stickers / stories / bots -------------------------------------
     void setStickerSet(const Json &setObj);  // TDLib `stickerSet`
     const StickerSet *stickerSet(int64_t id) const;
+    const std::map<int64_t, StickerSet> &stickerSetsAll() const {
+        return stickerSets_;
+    }
     void applyActiveStories(int64_t chatId, const Json &activeStories);
     // Apply a full `story` object (getStory response): fills the
     // media fields above and publishes StoryUpdated.
@@ -545,6 +691,31 @@ public:
     const PremiumLimits &limits() const { return limits_; }
     const PremiumLimits &premiumLimits() const { return limits_; }
 
+    // --- profiles / members / statistics (info/ + statistics/) ---------
+    // Full info for one peer (getUserFullInfo / getSupergroupFullInfo /
+    // getBasicGroupFullInfo responses, parsed by data/profile.h).
+    void setPeerFull(PeerFull full);
+    const PeerFull *peerFull(int64_t peerId) const;
+    // Member list for one chat (getSupergroupMembers /
+    // searchChatMembers responses). Replaces the list; totalCount is
+    // the server total (may exceed the list when paging).
+    void setMembers(int64_t chatId, std::vector<Member> members,
+                    int64_t totalCount);
+    const std::vector<Member> &members(int64_t chatId) const;
+    int64_t memberTotalCount(int64_t chatId) const;
+    bool membersLoaded(int64_t chatId) const;
+    // Statistics for one chat/message (getChatStatistics /
+    // getMessageStatistics responses, parsed by data/profile.h).
+    void setChatStatistics(int64_t chatId, ChatStatistics stats);
+    const ChatStatistics *chatStatistics(int64_t chatId) const;
+    // Saved-messages topics (loadSavedMessagesTopics): topics arrive
+    // as updateSavedMessagesTopic updates, parsed by data/profile.h.
+    void addSavedTopic(SavedTopic topic);
+    const std::vector<SavedTopic> &savedTopics() const;
+    // All tracked file downloads/uploads (the Downloads pane reads
+    // this; per-file access is fileProgress()).
+    std::vector<FileProgress> allFileProgress() const;
+
     // --- lifecycle -----------------------------------------------------
     void clear();  // logout / account switch: drop everything
 
@@ -573,6 +744,12 @@ private:
     std::map<int32_t, FileProgress> fileProgress_;
     // chatId -> tab -> messages (shared-media search results)
     std::map<int64_t, std::map<int, std::vector<Message>>> sharedMedia_;
+    // Profiles / members / statistics (info/ + statistics/ tranche).
+    std::map<int64_t, PeerFull> peerFull_;
+    std::map<int64_t, std::vector<Member>> members_;
+    std::map<int64_t, int64_t> memberTotalCounts_;
+    std::map<int64_t, ChatStatistics> statistics_;
+    std::vector<SavedTopic> savedTopics_;
 };
 
 }  // namespace telim::data

@@ -98,6 +98,7 @@ public:
     explicit ChatFiltersManager(telim::TdClient &td) : td_(td) {}
 
     int64_t createChatFolder(const Json &folder);
+    int64_t editChatFolder(int32_t folderId, const Json &folder);
     int64_t getChatFolder(int32_t folderId);
     // leave_chat_ids is required by the scheme; pass empty to keep chats.
     int64_t deleteChatFolder(int32_t folderId,
@@ -358,6 +359,152 @@ private:
 // NOTE: NAME TRAP — getMessageReactionsList does NOT exist, use
 // getMessageAddedReactions. messages_SetTyping (tdesktop) is TDLib
 // sendChatAction — typing lives in the ApiWrap facade, not here.
+
+// tdesktop info/ + statistics/ — profile panes, members, statistics,
+// join requests, stories albums, boosts, saved topics. All function
+// names re-verified against td_api.tl v1.8.71 on 2026-12-09 (see
+// data/profile.h for the verdict list, including the corrected names:
+// setMainProfileTab / setSupergroupMainProfileTab, not
+// setChatMainProfileTab; getBlockedMessageSenders is in ApiWrap).
+class InfoManager {
+public:
+    explicit InfoManager(telim::TdClient &td) : td_(td) {}
+
+    int64_t getUserFullInfo(int64_t userId);
+    int64_t getSupergroupMembers(int64_t supergroupId,
+                                 const Json &filter, int32_t offset,
+                                 int32_t limit);
+    int64_t searchChatMembers(int64_t chatId, const std::string &query,
+                              int32_t limit, const Json &filter);
+    int64_t getChatMember(int64_t chatId, const Json &memberId);
+    int64_t getChatAdministrators(int64_t chatId);
+    int64_t getGroupsInCommon(int64_t userId, int64_t offsetChatId,
+                              int32_t limit);
+    int64_t getChatSimilarChats(int64_t chatId);
+    int64_t getChatSimilarChatCount(int64_t chatId, bool returnLocal);
+    int64_t getChatStatistics(int64_t chatId, bool isDark);
+    int64_t getMessageStatistics(int64_t chatId, int64_t messageId,
+                                 bool isDark);
+    int64_t getStatisticalGraph(int64_t chatId, const std::string &token,
+                                int64_t x);
+    int64_t getChatRevenueStatistics(int64_t chatId, bool isDark);
+    int64_t getGramRevenueStatistics(bool isDark);
+    int64_t getChatBoosts(int64_t chatId, bool onlyGiftCodes,
+                          const std::string &offset, int32_t limit);
+    int64_t getChatBoostStatus(int64_t chatId);
+    int64_t getChatBoostLink(int64_t chatId);
+    int64_t getChatBoostLevelFeatures(bool isChannel, int32_t level);
+    int64_t processChatJoinRequest(int64_t chatId, int64_t userId,
+                                   bool approve);
+    int64_t getChatStoryAlbums(int64_t chatId);
+    int64_t getStoryAlbumStories(int64_t chatId, int32_t storyAlbumId,
+                                 int32_t offset, int32_t limit);
+    // mainProfileTab is a ProfileTab object ({"@type":
+    // "profileTabPosts"} etc.); supergroupId is the chat id.
+    int64_t setMainProfileTab(const Json &mainProfileTab);
+    int64_t setSupergroupMainProfileTab(int64_t supergroupId,
+                                        const Json &mainProfileTab);
+    int64_t loadSavedMessagesTopics(int32_t limit);
+    int64_t getSavedMessagesTags(int64_t savedMessagesTopicId);
+    int64_t joinChat(int64_t chatId);
+    int64_t leaveChat(int64_t chatId);
+    int64_t setBio(const std::string &bio);
+    // memberId is a MessageSender object; status is a
+    // ChatMemberStatus object.
+    int64_t setChatMemberStatus(int64_t chatId, const Json &memberId,
+                                const Json &status);
+    int64_t setChatAccentColor(int64_t chatId, int32_t accentColorId,
+                               int64_t backgroundCustomEmojiId);
+    int64_t setProfileAccentColor(int32_t profileAccentColorId,
+                                  int64_t profileBackgroundCustomEmojiId);
+    // chatList is a ChatList object ({"@type": "chatListMain"} /
+    // "chatListArchive" / "chatListFolder" + chat_folder_id).
+    int64_t addChatToList(int64_t chatId, const Json &chatList);
+    int64_t setChatMessageAutoDeleteTime(int64_t chatId,
+                                         int32_t messageAutoDeleteTime);
+
+private:
+    telim::TdClient &td_;
+};
+
+// tdesktop settings/ — sessions, cloud password, passkeys, privacy,
+// notifications, TTL, archive settings, business, premium state.
+// TODO(P3) — no TDLib function in 1.8.71, so NOT implemented here:
+// top peers (no toggleTopPeers/getTopPeers), news interests (no
+// news* function), ringtones (no ringtone management API),
+// renameLoginPasskey (absent; use remove + re-add), contact-signup
+// silent (no function/option found). The settings screens show those
+// rows disabled with an honest note instead of faking them.
+class SettingsManager {
+public:
+    explicit SettingsManager(telim::TdClient &td) : td_(td) {}
+
+    int64_t getActiveSessions();
+    int64_t terminateSession(int64_t sessionId);
+    int64_t terminateAllOtherSessions();
+    // td_api.tl:16990. Shares the server flag with the per-type
+    // "Accept calls" toggle on the Calls screen.
+    int64_t toggleSessionCanAcceptCalls(int64_t sessionId,
+                                        bool canAcceptCalls);
+    int64_t getConnectedWebsites();
+    int64_t disconnectWebsite(int64_t websiteId);
+    int64_t disconnectAllWebsites();
+    int64_t getPasswordState();
+    int64_t setPassword(const std::string &oldPassword,
+                        const std::string &newPassword,
+                        const std::string &newHint,
+                        bool setRecoveryEmailAddress,
+                        const std::string &newRecoveryEmailAddress);
+    int64_t checkAuthenticationPassword(const std::string &password);
+    int64_t requestPasswordRecovery();
+    int64_t recoverPassword(const std::string &recoveryCode,
+                            const std::string &newPassword,
+                            const std::string &newHint);
+    int64_t resetPassword();
+    int64_t cancelPasswordReset();
+    int64_t getDefaultMessageAutoDeleteTime();
+    // messageAutoDeleteTime is a MessageAutoDeleteTime object.
+    int64_t setDefaultMessageAutoDeleteTime(const Json &time);
+    int64_t getAccountTtl();
+    // ttl is an AccountTtl object ({"@type": "accountTtl", "days": N}).
+    int64_t setAccountTtl(const Json &ttl);
+    // scope is a NotificationSettingsScope object; notificationSettings
+    // is a ScopeNotificationSettings object.
+    int64_t getScopeNotificationSettings(const Json &scope);
+    int64_t setScopeNotificationSettings(const Json &scope,
+                                         const Json &notificationSettings);
+    int64_t setReactionNotificationSettings(const Json &settings);
+    // setting is a UserPrivacySetting object; rules is a
+    // UserPrivacySettingRules object.
+    int64_t getUserPrivacySettingRules(const Json &setting);
+    int64_t setUserPrivacySettingRules(const Json &setting,
+                                       const Json &rules);
+    int64_t getArchiveChatListSettings();
+    int64_t setArchiveChatListSettings(const Json &settings);
+    int64_t getPremiumState();
+    int64_t getAuthenticationPasskeyParameters();
+    int64_t addLoginPasskey(const std::string &clientData,
+                            const std::string &attestationObject);
+    int64_t getLoginPasskeys();
+    int64_t removeLoginPasskey(const std::string &passkeyId);
+    int64_t getBusinessChatLinks();
+    int64_t createBusinessChatLink(const Json &linkInfo);
+    int64_t editBusinessChatLink(const std::string &link,
+                                 const Json &linkInfo);
+    int64_t deleteBusinessChatLink(const std::string &link);
+    int64_t getBusinessConnectedBot();
+    int64_t setBusinessConnectedBot(const Json &bot);
+    int64_t deleteBusinessConnectedBot(int64_t botUserId);
+    int64_t setBusinessLocation(const Json &location);
+    int64_t setBusinessOpeningHours(const Json &openingHours);
+    int64_t setBusinessGreetingMessageSettings(const Json &settings);
+    int64_t setBusinessAwayMessageSettings(const Json &settings);
+    int64_t setBusinessStartPage(const Json &startPage);
+    int64_t getBusinessFeatures(const Json &source);
+
+private:
+    telim::TdClient &td_;
+};
 
 // tdesktop media/ + file_manager — file downloads and shared-media search.
 // P2 media tranche. downloadFile is the transport under the streaming

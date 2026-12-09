@@ -1,12 +1,12 @@
 // Telim Fluid inspector — the right-hand info panel from DESIGN_SYSTEM.md
 // (group/user/channel variants: avatar, title, status, media tabs).
 //
-// What P1 can actually fill: title, kind, status text and the avatar
-// initials. Members, shared media and the quick actions (Mute / Add /
-// Search) need backend calls P1 never wired, so they are NOT shown as
-// working controls: the media tabs show an honest empty state instead,
-// and the member list and quick actions are omitted until the backend
-// exists (see README "Not yet built"). Nothing here invents data.
+// Profiles + settings tranche: the member list is now filled from the
+// foundation model (Session::members), the action row (Call / Mute /
+// More, max 3 buttons + More — info.md §2.1) and the tab strip
+// (Members / Stories / Gifts / Statistics / Requests — the tabs
+// presentation from info.md §7.1) are wired. The tab strip reports
+// clicks via clickedInfoPane; the caller opens the full pane dialog.
 
 #pragma once
 
@@ -16,6 +16,8 @@
 
 #include <cui/cui.h>
 
+#include "data/model.h"
+
 namespace fluid {
 
 struct FluidInspectorData {
@@ -24,6 +26,23 @@ struct FluidInspectorData {
     const char *status = "";      // presence or member summary
     const char *avatarName = "";  // name used for the avatar initials
     bool hasChat = false;         // false -> draw the empty state
+
+    // Profile pane (info.md §2.1–2.2): inline members, capped at 5
+    // (kMembersInlineMax), filled by the caller from Session::members.
+    const std::vector<telim::data::Member> *inlineMembers = nullptr;
+    int memberTotalCount = 0;
+    bool canManage = false;  // admin/creator: show the Manage button
+    bool isMuted = false;    // current mute state (action row label)
+    const char *details = "";   // bio / description (one line)
+    const char *username = "";  // @username ("" = none)
+    // Click reports, read by the caller after the draw:
+    // 0 none, 1 members, 2 stories, 3 gifts, 4 statistics, 5 requests,
+    // 6 downloads.
+    int clickedInfoPane = 0;
+    bool clickedMute = false;
+    bool clickedCall = false;
+    bool clickedMore = false;
+    bool clickedManage = false;
 
     // Shared media for the active tab (P2 media tranche), filled by
     // the caller (main.cpp) from Session::sharedMedia (live) or from
