@@ -156,6 +156,13 @@ target_sources(telim PRIVATE src/ui/fluid_assets.cpp)
 # sticker-creator clusters, select-future-owner box.
 target_sources(telim PRIVATE src/ui/boxes_c.cpp)
 
+# Stream tranche: the live-stream segment feeder (polls
+# getGroupCallStreams, fetches segments in time order, appends them
+# to the StreamPlayer's growing RangeFile). The mock segment source
+# lives in the same translation unit; main.cpp drives it in
+# TELIM_DEBUG_LIVESTREAM_SEGMENTS mode.
+target_sources(telim PRIVATE src/ui/live_stream_feeder.cpp)
+
 # Tests — hand-compiled before this tranche; now CTest targets so
 # `ctest` in the build dir runs them all. Each test compiles the
 # sources it needs (see the compile command in each test file's
@@ -267,7 +274,8 @@ if(BUILD_TESTING)
                    src/tdlib_client.cpp src/ui/fluid/widgets.cpp
                    src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp
                    src/ui/wallet.cpp src/wallet/wallet.cpp
-                   src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp)
+                   src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp
+                   src/media/ocr.cpp)
     target_include_directories(test_profiles_settings PRIVATE src
                                ${FFMPEG_INCLUDE_DIRS})
     target_compile_options(test_profiles_settings PRIVATE -Wall -Wextra)
@@ -377,7 +385,8 @@ if(BUILD_TESTING)
                    src/tdlib_client.cpp src/ui/fluid/widgets.cpp
                    src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp
                    src/ui/wallet.cpp src/wallet/wallet.cpp
-                   src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp)
+                   src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp
+                   src/media/ocr.cpp)
     target_include_directories(test_statistics PRIVATE src
                                ${FFMPEG_INCLUDE_DIRS})
     target_compile_options(test_statistics PRIVATE -Wall -Wextra)
@@ -452,7 +461,9 @@ if(BUILD_TESTING)
     # live-stream viewer state, OCR pipeline, app-side demo media.
     # No display needed; the OCR run exercises the real tesseract
     # engine when one is installed and asserts the honest
-    # Unavailable path when it is not.
+    # Unavailable path when it is not. Tesseract is an OPTIONAL
+    # runtime dependency only — never a build dependency (no
+    # find_program failure, no link); see the README (OCR section).
     add_executable(test_completion_c tests/test_completion_c.cpp
                    src/ui/editor.cpp src/ui/editor_timelines.cpp
                    src/ui/live_stream.cpp src/media/ocr.cpp
@@ -465,6 +476,23 @@ if(BUILD_TESTING)
     target_link_libraries(test_completion_c PRIVATE cui::cui
                           ${FFMPEG_LIBRARIES} ${PULSE_LIBRARIES})
     add_test(NAME completion_c COMMAND test_completion_c)
+
+    # Stream tranche: live-stream segment feeding. Segment ordering,
+    # gap handling (wait/retry/resync), end-of-stream, stream-list
+    # parsing + channel pick, base64 Data decode, viewer labels, and
+    # the mock segment source driving the real StreamPlayer through
+    # the same fetch loop (fragmented MP4 generated in-test). Pure
+    # logic + FFmpeg decode — no display, network, or TDLib needed.
+    add_executable(test_live_stream tests/test_live_stream.cpp
+                   src/ui/live_stream.cpp src/ui/live_stream_feeder.cpp
+                   src/media/streaming.cpp src/media/ffmpeg_util.cpp
+                   src/media/demo_media.cpp src/media/audio.cpp)
+    target_include_directories(test_live_stream PRIVATE src
+                               ${FFMPEG_INCLUDE_DIRS} ${PULSE_INCLUDE_DIRS})
+    target_compile_options(test_live_stream PRIVATE -Wall -Wextra)
+    target_link_libraries(test_live_stream PRIVATE cui::cui
+                          ${FFMPEG_LIBRARIES} ${PULSE_LIBRARIES})
+    add_test(NAME live_stream COMMAND test_live_stream)
 
     # Boxes-A: report-box result parsing + state machine, unpin
     # (per-message pinned state + menu flip), saved GIFs plumbing,

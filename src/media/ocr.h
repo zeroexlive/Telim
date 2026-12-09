@@ -57,6 +57,12 @@ struct OcrState {
     OcrResult result;
     std::string sourcePath;  // image the result belongs to
     bool panelOpen = false;
+    // Recognition language (tesseract code, "eng" default) and the
+    // languages the engine reports (see ocrAvailableLanguages). The
+    // panel offers the reported list; when it is empty the panel
+    // offers "eng" only.
+    std::string lang = "eng";
+    std::vector<std::string> languages;
 
     // One-line status for the viewer ("OCR unavailable", "Recognising…",
     // "12 words recognised", "OCR failed: …").
@@ -68,6 +74,35 @@ struct OcrState {
 // found on PATH; false otherwise. No shell is used for the probe.
 bool ocrEngineAvailable(std::string *enginePath = nullptr,
                         std::string *version = nullptr);
+
+// Languages the engine reports (`tesseract --list-langs`), one code
+// per entry ("eng", "fas", ...). "osd" is dropped: it is the
+// orientation/script detector, not a text language, and recognising
+// with it returns no words. Empty when no engine is found. No shell
+// is used; the list is parsed, never trusted blindly.
+std::vector<std::string> ocrAvailableLanguages();
+
+// One fresh probe of everything the UI needs to say about the engine:
+// binary, version and languages. This is the single probe
+// implementation behind the startup check and the on-demand runs
+// (startOcr re-probes the binary itself, so installing tesseract
+// mid-session is picked up on the next run).
+struct OcrEngineInfo {
+    bool present = false;
+    std::string path;     // binary path when found
+    std::string version;  // e.g. "tesseract 5.3.4"
+    std::vector<std::string> languages;  // from --list-langs
+};
+OcrEngineInfo ocrProbeEngine();
+
+// The snapshot main() takes once at startup (ocrProbeEngine) and the
+// viewer / Settings read to show engine state. Default-constructed
+// (present == false) until main() sets it; tests set it explicitly.
+// The snapshot is display-only — startOcr still re-probes, so the
+// snapshot going stale can only ever show an out-of-date label, never
+// fake recognised text.
+void ocrSetStartupEngine(const OcrEngineInfo &info);
+const OcrEngineInfo &ocrStartupEngine();
 
 // Parses tesseract TSV output (level-5 rows are words). Pure function,
 // unit-tested with canned TSV — no engine needed.
@@ -85,11 +120,14 @@ bool runOcrFile(const std::string &imagePath, OcrResult &out,
 void startOcr(OcrState &st, const std::string &imagePath,
               const std::string &lang = "eng");
 
-// Draws the OCR result panel (dialog): status line, recognised text
-// (copyable via the Copy button, which uses the system clipboard),
-// per-word list with confidence. When the engine is unavailable the
-// panel says so and offers nothing fake. Returns true when the panel
-// was closed this frame.
+// Draws the OCR result panel (dialog): engine line (version when
+// present, install hint when absent), language picker (the languages
+// the engine reports, "eng" only when it reports none), status line,
+// recognised text (copyable via the Copy button, which uses the
+// system clipboard), per-word list with confidence. When the engine
+// is unavailable the panel says so and offers nothing fake. Picking
+// another language re-runs recognition on the same image. Returns
+// true when the panel was closed this frame.
 bool drawOcrPanel(cui_ctx *ui, OcrState &st);
 
 }  // namespace telim::media

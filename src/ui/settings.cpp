@@ -12,6 +12,7 @@
 
 #include "api/managers.h"
 #include "data/profile.h"
+#include "media/ocr.h"
 #include "ui/boxes_b.h"
 #include "ui/wallet.h"
 
@@ -229,6 +230,8 @@ std::vector<SettingsEntry> buildSettingsIndex() {
          "datastorage", "Advanced › Performance"},
         {"data/spellchecker", "Spellchecker", "dictionary", "datastorage",
          "Advanced › Spellchecker"},
+        {"data/ocr", "Text recognition (OCR)", "tesseract ocr recognise",
+         "datastorage", "Advanced › Text recognition (OCR)"},
         {"data/experimental", "Experimental", "flags", "datastorage",
          "Advanced › Experimental"},
         {"data/export", "Export data", "takeout", "datastorage",
@@ -1764,6 +1767,37 @@ void drawDataStorage(cui_ctx *ui, SettingsUiState &st, Session &session,
     disabledRow(ui, "Export data",
                 "TODO(P2): export (takeout) has no TDLib equivalent in "
                 "1.8.71 — the export flow is a custom P2 track.");
+    cui_separator(ui);
+    sectionTitle(ui, "Text recognition (OCR)");
+    // Engine state from the snapshot main() took at startup
+    // (media/ocr.h). The viewer re-probes on demand, so this label
+    // can go stale if tesseract is installed mid-session — it never
+    // affects recognition itself, which always runs the real engine
+    // or reports Unavailable honestly.
+    const telim::media::OcrEngineInfo &ocr =
+        telim::media::ocrStartupEngine();
+    if (ocr.present) {
+        std::string line = "OCR engine: " + ocr.version +
+                           " — text recognition in the media viewer is "
+                           "available.";
+        note(ui, line.c_str());
+        if (!ocr.languages.empty()) {
+            std::string langs = "Recognition languages installed: ";
+            for (size_t i = 0; i < ocr.languages.size(); i++) {
+                if (i) langs += ", ";
+                langs += ocr.languages[i];
+            }
+            note(ui, langs.c_str());
+        }
+    } else {
+        note(ui, "OCR engine: not installed — the media viewer's "
+                 "\"Recognise text\" shows an install hint instead of "
+                 "recognised text. Install tesseract-ocr (Linux: sudo "
+                 "apt install tesseract-ocr tesseract-ocr-eng; macOS: "
+                 "brew install tesseract; Windows: UB Mannheim "
+                 "installer) to enable it. See the README (OCR "
+                 "section).");
+    }
     if (navRow(ui, "Experimental", "Feature flags", hl, "data/experimental"))
         openScreen(st, Screen::Experimental);
     (void)mock;

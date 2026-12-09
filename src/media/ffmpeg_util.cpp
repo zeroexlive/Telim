@@ -1032,6 +1032,11 @@ bool VideoDecoder::openReader(IoReader *reader, double startSeconds,
     return true;
 }
 
+int64_t VideoDecoder::readPosition() const {
+    if (!valid_ || !impl_ || !impl_->fmt || !impl_->fmt->pb) return -1;
+    return avio_tell(impl_->fmt->pb);
+}
+
 bool VideoDecoder::nextFrame(Image &out, double &ptsSeconds) {
     // NOTE: ptsSeconds is only written when a frame is returned; on
     // failure (EOF / not enough data yet) the caller's previous value
@@ -1210,6 +1215,11 @@ bool AudioStreamDecoder::openReader(IoReader *reader, double startSeconds,
     impl_ = im;
     valid_ = true;
     return true;
+}
+
+int64_t AudioStreamDecoder::readPosition() const {
+    if (!valid_ || !impl_ || !impl_->fmt || !impl_->fmt->pb) return -1;
+    return avio_tell(impl_->fmt->pb);
 }
 
 bool AudioStreamDecoder::nextChunk(std::vector<int16_t> &pcm,

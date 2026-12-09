@@ -60,6 +60,12 @@ struct OutFile {
     AVFormatContext *oc = nullptr;
     std::vector<OutStream> streams;
     std::string path;
+    // Fragmented MP4 (writeFragmentedMp4File): movflags
+    // frag_keyframe+empty_moov+default_base_moof — one moof+mdat
+    // fragment per video keyframe, moov with no sample table, fragment
+    // offsets relative to their own moof. That is the only MP4 form a
+    // live stream can take, so it is the form the segment mock uses.
+    bool fragmented = false;
 
     ~OutFile() {
         for (auto &s : streams)
@@ -135,7 +141,12 @@ struct OutFile {
                          path.c_str());
             return false;
         }
-        int err = avformat_write_header(oc, nullptr);
+        AVDictionary *opts = nullptr;
+        if (fragmented)
+            av_dict_set(&opts, "movflags",
+                        "frag_keyframe+empty_moov+default_base_moof", 0);
+        int err = avformat_write_header(oc, &opts);
+        av_dict_free(&opts);
         if (err < 0) return failLog("avformat_write_header", err);
         return true;
     }
@@ -400,9 +411,10 @@ bool writeGifFile(const std::string &path, int w, int h, int frames,
 }
 
 bool writeMp4File(const std::string &path, int w, int h, double seconds,
-                  int fps = 25) {
+                  int fps = 25, bool fragmented = false) {
     const int audioRate = 48000;
     OutFile out;
+    out.fragmented = fragmented;
     if (!out.open(path, nullptr)) return false;
     int v = out.addStream(AV_CODEC_ID_MPEG4);
     if (v < 0) return false;
@@ -468,6 +480,16 @@ bool writeTextFile(const std::string &path, const std::string &content) {
 }
 
 }  // namespace
+
+// Fragmented MP4 for the live-stream segment mock: same test-pattern
+// video + AAC audio as writeMp4File, but one moof+mdat fragment per
+// keyframe (see OutFile::fragmented). The mock segment source splits
+// it at fragment boundaries, so every segment starts at a box
+// boundary and init + live-fragment splices stay demuxable.
+bool writeFragmentedMp4File(const std::string &path, int w, int h,
+                            double seconds, int fps) {
+    return writeMp4File(path, w, h, seconds, fps, true);
+}
 
 DemoImage makeDemoPattern(int w, int h, int frame) {
     DemoImage img;

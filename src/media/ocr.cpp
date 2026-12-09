@@ -65,6 +65,29 @@ std::string shellQuote(const std::string &path) {
     return out;
 }
 
+// Tessdata fallback for the extracted .deb install (see README §OCR):
+// the noble tesseract binary is compiled with prefix /usr, so it
+// looks for language data under /usr/share/tesseract-ocr/5/tessdata.
+// When the .debs are stage-extracted into /usr/local instead (the
+// sandbox has no working apt install — see the restore script in
+// ~/workspace/telim/tesseract-restore/), the data lives under
+// /usr/local/share/tesseract-ocr/5/tessdata and tesseract finds zero
+// languages unless TESSDATA_PREFIX points there. A system install at
+// /usr needs nothing, so this only sets the variable when it is
+// unset AND the /usr/local data dir actually exists. It never points
+// at a directory without traineddata, and never overrides an
+// explicitly set TESSDATA_PREFIX.
+void ensureTessdataPrefix() {
+    const char *cur = std::getenv("TESSDATA_PREFIX");
+    if (cur && *cur) return;
+    static const char *kLocalTessdata =
+        "/usr/local/share/tesseract-ocr/5/tessdata";
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(
+            std::filesystem::path(kLocalTessdata) / "eng.traineddata", ec))
+        ::setenv("TESSDATA_PREFIX", kLocalTessdata, 1);
+}
+
 // Runs `tesseract --version` and returns its first line, or "".
 std::string tesseractVersion(const std::string &bin) {
     std::string cmd = shellQuote(bin) + " --version 2>/dev/null";
@@ -102,7 +125,7 @@ std::string OcrState::statusText() const {
     switch (status) {
         case OcrStatus::Idle: return "OCR has not run on this image.";
         case OcrStatus::Unavailable:
-            return "OCR is not available in this build: " +
+            return "OCR is not available: " +
                    (error.empty() ? std::string("no OCR engine was found.")
                                   : error);
         case OcrStatus::Running: return "Recognising text…";
@@ -185,6 +208,63 @@ OcrResult parseTesseractTsv(const std::string &tsv) {
     return result;
 }
 
+std::vector<std::string> ocrAvailableLanguages() {
+    std::string bin;
+    if (!ocrEngineAvailable(&bin, nullptr)) return {};
+    ensureTessdataPrefix();
+    // `tesseract --list-langs` prints one language per line after a
+    // header ("List of available languages in ... (N):"). The list
+    // goes to stdout; errors go to stderr and are discarded.
+    std::string cmd = shellQuote(bin) + " --list-langs 2>/dev/null";
+    FILE *f = popen(cmd.c_str(), "r");
+    if (!f) return {};
+    std::vector<std::string> langs;
+    char buf[256];
+    bool first = true;
+    while (std::fgets(buf, sizeof buf, f)) {
+        std::string line = buf;
+        while (!line.empty() &&
+               (line.back() == '\n' || line.back() == '\r'))
+            line.pop_back();
+        if (first) {
+            first = false;  // header line, not a language
+            continue;
+        }
+        // Trim surrounding whitespace; skip blanks.
+        size_t b = line.find_first_not_of(" \t");
+        if (b == std::string::npos) continue;
+        size_t e = line.find_last_not_of(" \t");
+        line = line.substr(b, e - b + 1);
+        // "osd" is the orientation/script detector, not a text
+        // language — recognising with it returns no words.
+        if (line == "osd") continue;
+        langs.push_back(line);
+    }
+    pclose(f);
+    return langs;
+}
+
+OcrEngineInfo ocrProbeEngine() {
+    OcrEngineInfo info;
+    if (!ocrEngineAvailable(&info.path, &info.version)) return info;
+    info.present = true;
+    info.languages = ocrAvailableLanguages();
+    return info;
+}
+
+namespace {
+// The startup snapshot. A plain static: main() sets it once, the
+// viewer / Settings only read it. No synchronisation needed —
+// Telim's UI runs on one thread.
+OcrEngineInfo g_startupEngine;
+}  // namespace
+
+void ocrSetStartupEngine(const OcrEngineInfo &info) {
+    g_startupEngine = info;
+}
+
+const OcrEngineInfo &ocrStartupEngine() { return g_startupEngine; }
+
 bool runOcrFile(const std::string &imagePath, OcrResult &out,
                 std::string &error, const std::string &lang) {
     std::string bin;
@@ -193,6 +273,7 @@ bool runOcrFile(const std::string &imagePath, OcrResult &out,
                 "(install tesseract-ocr to enable OCR)";
         return false;
     }
+    ensureTessdataPrefix();
     std::error_code ec;
     if (!std::filesystem::is_regular_file(imagePath, ec)) {
         error = "image file not found: " + imagePath;
@@ -226,12 +307,16 @@ void startOcr(OcrState &st, const std::string &imagePath,
     st.sourcePath = imagePath;
     st.result = OcrResult{};
     st.error.clear();
+    st.lang = lang;
     if (!ocrEngineAvailable(nullptr, &st.engine)) {
         st.status = OcrStatus::Unavailable;
         st.error = "no tesseract binary was found on PATH "
                    "(install tesseract-ocr to enable OCR)";
         return;
     }
+    // Fill the language list on the first run (the panel offers it);
+    // a caller that already set languages keeps its list.
+    if (st.languages.empty()) st.languages = ocrAvailableLanguages();
     st.status = OcrStatus::Running;
     OcrResult out;
     std::string err;
@@ -259,6 +344,38 @@ bool drawOcrPanel(cui_ctx *ui, OcrState &st) {
         to.color = CUI_COLOR_TEXT_SECONDARY;
         cui_text_ex(ui, st.statusText().c_str(), &to);
     }
+    // Engine line: version when present, so the panel proves which
+    // engine recognised the text; the Unavailable branch below
+    // carries the install hint instead.
+    if (st.status != OcrStatus::Unavailable && !st.engine.empty()) {
+        cui_text_opts to{};
+        to.font = CUI_FONT_BODY;
+        to.size = 13;
+        to.color = CUI_COLOR_TEXT_SECONDARY;
+        std::string line = "Engine: " + st.engine;
+        cui_text_ex(ui, line.c_str(), &to);
+    }
+    // Language picker (media.md §2.12 has no language control of its
+    // own — tdesktop recognises in the chat language; Telim offers
+    // the languages this engine reports). Picking another language
+    // re-runs recognition on the same image. Offered only while an
+    // engine is present; without one the panel is the install hint.
+    if (st.status != OcrStatus::Unavailable) {
+        std::vector<std::string> langs = st.languages;
+        if (langs.empty()) langs.push_back("eng");
+        std::vector<const char *> items;
+        items.reserve(langs.size());
+        for (const auto &l : langs) items.push_back(l.c_str());
+        int langIdx = 0;
+        for (int i = 0; i < (int)langs.size(); i++)
+            if (langs[(size_t)i] == st.lang) langIdx = i;
+        if (cui_select_ex(ui, "ocr-language", items.data(),
+                          (int)items.size(), &langIdx, nullptr)) {
+            std::string picked = langs[(size_t)langIdx];
+            if (picked != st.lang && !st.sourcePath.empty())
+                startOcr(st, st.sourcePath, picked);
+        }
+    }
     if (st.status == OcrStatus::Unavailable) {
         cui_text_opts to{};
         to.font = CUI_FONT_BODY;
@@ -268,6 +385,16 @@ bool drawOcrPanel(cui_ctx *ui, OcrState &st) {
                     "Install the tesseract-ocr package to enable text "
                     "recognition on this machine. No text is shown "
                     "until a real engine recognises it.",
+                    &to);
+        cui_text_opts ho{};
+        ho.font = CUI_FONT_BODY;
+        ho.size = 13;
+        ho.color = CUI_COLOR_TEXT_SECONDARY;
+        cui_text_ex(ui,
+                    "Linux: sudo apt install tesseract-ocr "
+                    "tesseract-ocr-eng — macOS: brew install tesseract "
+                    "— Windows: UB Mannheim installer. See the README "
+                    "(OCR section) for the full list.",
                     &to);
     } else if (st.status == OcrStatus::Done) {
         if (st.result.empty()) {

@@ -53,14 +53,37 @@ void LiveStreamState::openLive(int32_t callId, const std::string &t,
     groupCallId = callId;
     videoPath.clear();
     durationSec = 0;
-    transport = LiveTransport::Unavailable;
+    segmentMock = false;
+    transport = LiveTransport::Segment;
     transportNote =
-        "Live transport not connected: segment fetching via "
-        "getGroupCallStreamSegment (TDLib) is not built yet, so no "
-        "live video is shown.";
+        "Live stream — fetching segments via getGroupCallStreamSegment "
+        "(TDLib).";
+    statusLine = "Looking for live streams…";
+    streamEnded = false;
     isLive = true;
     playing = false;
     viewerCount = 0;
+    open = true;
+    hasFrame = false;
+}
+
+void LiveStreamState::openSegmentMock(int32_t callId, const std::string &t,
+                                     const std::string &chat) {
+    title = t;
+    chatTitle = chat;
+    groupCallId = callId;
+    videoPath.clear();
+    durationSec = 0;
+    segmentMock = true;
+    transport = LiveTransport::Segment;
+    transportNote =
+        "MOCK segment feed — the segment fetch loop fed by a locally "
+        "generated video, not a live Telegram broadcast.";
+    statusLine = "Looking for live streams…";
+    streamEnded = false;
+    isLive = true;
+    playing = false;
+    viewerCount = 128;
     open = true;
     hasFrame = false;
 }
@@ -69,6 +92,9 @@ void LiveStreamState::close() {
     open = false;
     playing = false;
     isLive = false;
+    segmentMock = false;
+    streamEnded = false;
+    statusLine.clear();
     tex = 0;
     texW = 0;
     texH = 0;
@@ -113,14 +139,33 @@ std::string buildGetGroupCallStreamSegmentRequest(int32_t groupCallId,
                                                   int64_t timeOffsetMs,
                                                   int32_t scale,
                                                   int32_t channelId,
-                                                  int32_t videoQuality) {
-    char buf[256];
+                                                  StreamVideoQuality quality) {
+    // td_api.tl:16270: video_quality is a GroupCallVideoQuality
+    // object, or null for the worst available quality. (An earlier
+    // version of this builder emitted a bare int here, which is not
+    // a valid TDLib value.)
+    const char *qualityJson = "null";
+    switch (quality) {
+        case StreamVideoQuality::Thumbnail:
+            qualityJson = "{\"@type\":\"groupCallVideoQualityThumbnail\"}";
+            break;
+        case StreamVideoQuality::Medium:
+            qualityJson = "{\"@type\":\"groupCallVideoQualityMedium\"}";
+            break;
+        case StreamVideoQuality::Full:
+            qualityJson = "{\"@type\":\"groupCallVideoQualityFull\"}";
+            break;
+        case StreamVideoQuality::Worst:
+            qualityJson = "null";
+            break;
+    }
+    char buf[384];
     std::snprintf(buf, sizeof buf,
                   "{\"@type\":\"getGroupCallStreamSegment\","
                   "\"group_call_id\":%d,\"time_offset\":%lld,\"scale\":%d,"
-                  "\"channel_id\":%d,\"video_quality\":%d}",
+                  "\"channel_id\":%d,\"video_quality\":%s}",
                   groupCallId, (long long)timeOffsetMs, scale, channelId,
-                  videoQuality);
+                  qualityJson);
     return buf;
 }
 
@@ -133,6 +178,22 @@ bool LivePlayer::openLocal(const std::string &path) {
     }
     lastTick = 0;
     return true;
+}
+
+bool LivePlayer::openLiveStream(const std::string &tempPath) {
+    close();
+    player = std::make_unique<media::StreamPlayer>();
+    if (!player->openLiveStream(tempPath, 8 * 1024 * 1024)) {
+        player.reset();
+        return false;
+    }
+    lastTick = 0;
+    return true;
+}
+
+void LivePlayer::appendLiveBytes(int64_t offset, const uint8_t *data,
+                                 size_t size) {
+    if (player) player->appendLiveBytes(offset, data, size);
 }
 
 void LivePlayer::close() {
@@ -172,12 +233,19 @@ bool drawLiveStreamPanel(cui_ctx *ui, LiveStreamState &st,
         cui_box_end(ui);
     }
     text(ui, st.transportNote, 12, CUI_COLOR_TEXT_SECONDARY);
+    if (!st.statusLine.empty())
+        text(ui, st.statusLine, 12, CUI_COLOR_TEXT_SECONDARY);
 
-    // Video surface (mock/local only). The StreamPlayer decodes; a
-    // new frame replaces the texture, exactly like the photo editor's
-    // preview texture.
-    if (st.transport == LiveTransport::Mock && !st.videoPath.empty()) {
-        if (!player.player) {
+    // Video surface. Mock mode opens its local file lazily here;
+    // segment mode plays through the player the caller opened with
+    // openLiveStream (the feeder appends segments to it). Either way
+    // the frames come from the real StreamPlayer, never a static
+    // mock image.
+    bool showVideo = st.transport == LiveTransport::Mock ||
+                     st.transport == LiveTransport::Segment;
+    if (showVideo) {
+        if (st.transport == LiveTransport::Mock && !st.videoPath.empty() &&
+            !player.player) {
             if (player.openLocal(st.videoPath)) {
                 player.player->play();
                 st.playing = true;
@@ -215,9 +283,17 @@ bool drawLiveStreamPanel(cui_ctx *ui, LiveStreamState &st,
             } else {
                 text(ui, "Buffering…", 13, CUI_COLOR_TEXT_SECONDARY);
             }
-            if (player.player->waiting())
+            // The waiting spinner is the player's own state (a gap in
+            // the segment feed). Once the stream has ended it is not
+            // "waiting" any more — the status line says so.
+            if (player.player->waiting() && !st.streamEnded)
                 text(ui, "Waiting for data…", 12,
                      CUI_COLOR_TEXT_SECONDARY);
+        } else if (st.transport == LiveTransport::Segment) {
+            // Live with no player yet (feeder starting, or the live
+            // temp file could not be created): no video is faked.
+            text(ui, "No live video available yet.", 13,
+                 CUI_COLOR_TEXT_SECONDARY);
         }
     } else {
         // Live with no transport: no video surface is faked.

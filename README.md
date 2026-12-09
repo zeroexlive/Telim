@@ -98,8 +98,73 @@ Built 2026-12-09 on top of core messaging (local only, not pushed):
 **Deferred (not dropped):** video/audio timelines in the editor (P3);
 animated/GIF export and the 10 MB GIF gate; theme preview mode and poll
 voting in the viewer; live-stream view (custom media-engine P3 work
-shared with `calls/`); OCR text recognition (platform work, no TDLib
-equivalent); in-chat search; reactions sending (display only).
+shared with `calls/`); OCR word-drag selection and Translate/Show
+original for recognised text (see below); in-chat search; reactions
+sending (display only).
+
+## OCR (text recognition) — tesseract as a runtime recommendation
+
+Text recognition in the media viewer ("Recognise text" on a photo)
+is done by the platform OCR engine, never by Telim itself and never
+by TDLib — there is no TDLib equivalent. On Linux the engine is
+[Tesseract](https://github.com/tesseract-ocr/tesseract) (Apache 2.0).
+Telim finds the `tesseract` binary on `PATH` at runtime, runs it
+over the image (`stdout --psm 6 -l <lang> tsv`) and parses the word
+boxes + confidences. **It is never linked, never vendored, and never
+required at build time** — the app builds and runs with zero OCR
+engine installed.
+
+- **What you get with it:** the OCR panel shows the engine version
+  (`tesseract 5.3.4`), the recognised text with a Copy button, a
+  per-word list with confidence, and a language picker offering the
+  languages the engine reports (`tesseract --list-langs`; "eng" by
+  default, "eng" only when the engine reports nothing). Startup
+  probes the engine once; the result is shown in Settings › Advanced
+  › Text recognition (OCR) and in the panel. Unknown languages fail
+  honestly (the engine exits non-zero) — no text is ever faked.
+- **What happens without it:** the panel says "OCR is not available"
+  with the install hint, Settings shows "not installed", and
+  everything else works. A blank image recognises nothing and says
+  so.
+- **Install it:**
+  - Linux (Debian/Ubuntu): `sudo apt install tesseract-ocr tesseract-ocr-eng`
+    (more languages: `tesseract-ocr-<code>`, e.g. `tesseract-ocr-fas`).
+  - macOS: `brew install tesseract` (all language data: `brew install tesseract-lang`).
+  - Windows: the UB Mannheim installer
+    (`tesseract-ocr-w64-setup-*.exe`, linked from the official
+    tesseract install guide) or `winget install UB-Mannheim.TesseractOCR`;
+    add `C:\Program Files\Tesseract-OCR` to `PATH`.
+  - Verify with `tesseract --version` and `tesseract --list-langs`.
+- **Why no bundled engine:** a vendored tesseract would mean
+  shipping the engine binary + ~2 MB per language of traineddata +
+  its Leptonica/shared-library chain inside this repo, and keeping
+  that build working on every platform Telim targets — out of scope
+  for this repo. The system package manager is the distribution
+  route; Telim treats the engine as an optional platform service,
+  like a system spellchecker. (Same reason nothing is `find_program`
+  hard-failed in CMake.)
+- **Sandbox note (this VM):** plain `apt-get install tesseract-ocr`
+  fails here — a broken clang-18 dependency state blocks *all* apt
+  installs. The working route is downloading the noble .debs and
+  stage-extracting them into `/usr/local` (tesseract 5.3.4, verified
+  2026-12-09):
+  `apt-get download tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd libtesseract5 liblept5 libgif7`
+  then extract each with `dpkg-deb -x <deb> <stage>` and copy
+  `stage/usr/*` into `/usr/local`, `ldconfig`, and check
+  `TESSDATA_PREFIX=/usr/local/share/tesseract-ocr/5/tessdata tesseract --list-langs`.
+  The .debs and a one-command script live in
+  `~/workspace/telim/tesseract-restore/restore.sh` (same pattern as
+  the FFmpeg 6.1 restore); `/usr/local` is wiped on VM restarts, so
+  re-run the script after one. Telim itself needs no
+  `TESSDATA_PREFIX`: when it is unset and the `/usr/local` tessdata
+  dir exists, `src/media/ocr.cpp` sets it for the engine runs
+  (a system install at `/usr` needs nothing).
+- **Deferred, not dropped:** Translate / Show original for
+  recognised text (translation is a separate provider, not part of
+  the OCR module) and word-drag selection over the photo (needs a
+  text-selection-over-image primitive CUI does not have). The panel's
+  Copy button covers copy; the per-word list covers confidence.
+
 
 ## Status: Core Messaging — dialogs, history, chat helpers, PeerListBox
 
@@ -338,7 +403,11 @@ CUI (UI, C99, immediate-mode)  <->  Telim app layer (C++17)
 ## Build on Linux
 
 Prerequisites: a C++17 compiler, CMake 3.14+, the X11 headers, OpenSSL,
-zlib and gperf (TDLib build only).
+zlib and gperf (TDLib build only). Tesseract is **not** a build
+prerequisite — it is an optional runtime recommendation for OCR (see
+the OCR section above); install it with
+`sudo apt install tesseract-ocr tesseract-ocr-eng` if you want text
+recognition in the media viewer.
 
 ```sh
 sudo apt install build-essential cmake libx11-dev libssl-dev zlib1g-dev gperf

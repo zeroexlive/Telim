@@ -56,6 +56,27 @@ bool RangeFile::create(const std::string &tempPath, int64_t totalSize) {
     return true;
 }
 
+bool RangeFile::grow(int64_t newTotalSize) {
+    if (!file_ || !writable_) return false;
+    if (newTotalSize <= totalSize_) return false;
+    // Sparse extension, mirroring create(): seek to the last byte and
+    // write one zero. Bytes already downloaded are untouched.
+    if (std::fseek(file_, (long)(newTotalSize - 1), SEEK_SET) != 0)
+        return false;
+    if (std::fputc(0, file_) == EOF) return false;
+    std::fflush(file_);
+    totalSize_ = newTotalSize;
+    return true;
+}
+
+bool RangeFile::finish() {
+    if (!file_) return false;
+    int64_t end = downloadedUntil(0);
+    if (end <= 0 || end > totalSize_) return false;
+    totalSize_ = end;
+    return true;
+}
+
 bool RangeFile::openLocal(const std::string &path) {
     FILE *f = std::fopen(path.c_str(), "rb");
     if (!f) return false;
@@ -151,8 +172,17 @@ int RangeFileView::read(uint8_t *buf, int size) {
     if (pos_ >= file_->size()) return AVERROR_EOF;
     size_t n = file_->readAt(pos_, buf, (size_t)size);
     if (n > 0) {
-        pos_ += (int64_t)n;
-        return (int)n;
+        if (file_->complete() || (int64_t)n == size) {
+            pos_ += (int64_t)n;
+            return (int)n;
+        }
+        // Incomplete file and a short read: the bytes were already
+        // copied into `buf` but the position does not advance, so the
+        // next attempt re-reads them. Returning the short count would
+        // let the demuxer treat a partial box/packet as complete
+        // ("partial file" corruption, unrecoverable); EAGAIN makes it
+        // retry once more data has landed.
+        return AVERROR(EAGAIN);
     }
     // Gap: more data is expected (incomplete file) -> wait for it;
     // a complete file has no gaps, so reaching here at EOF is EOF.
@@ -305,6 +335,7 @@ void StreamPlayer::close() {
     lastTick_ = 0;
     pendingSeek_ = -1;
     decoderOpenFailed_ = false;
+    live_ = false;
 }
 
 void StreamPlayer::closeDecoders() {
@@ -362,6 +393,47 @@ bool StreamPlayer::openStream(const std::string &tempPath, int64_t totalSize,
     return true;
 }
 
+bool StreamPlayer::openLiveStream(const std::string &tempPath,
+                                  int64_t initialCapacityBytes) {
+    close();
+    // Live streams have no known total size: start sparse at the
+    // initial capacity (8 MiB default) and grow by doubling as
+    // segments arrive (appendLiveBytes). No known duration either:
+    // the player plays until the caller closes it, and the decoders
+    // must not adopt a container duration (a fragmented-MP4 moov
+    // carries none, and a stale one would stop playback early).
+    if (initialCapacityBytes <= 0)
+        initialCapacityBytes = 8 * 1024 * 1024;
+    if (!file_.create(tempPath, initialCapacityBytes)) {
+        setFailed("cannot create live temp file");
+        return false;
+    }
+    loader_ = RangeLoader(initialCapacityBytes);
+    duration_ = 0;
+    live_ = true;
+    stage_ = StreamStage::Initializing;
+    return true;
+}
+
+bool StreamPlayer::appendLiveBytes(int64_t offset, const uint8_t *data,
+                                   size_t size) {
+    if (!live_ || !data || size == 0 || offset < 0) return false;
+    int64_t end = offset + (int64_t)size;
+    if (end > file_.size()) {
+        int64_t grown = file_.size();
+        while (grown < end) grown *= 2;
+        if (!file_.grow(grown)) return false;
+        loader_.setTotalSize(grown);
+    }
+    deliverRange(offset, data, size);
+    return file_.hasRange(offset, (int64_t)size);
+}
+
+void StreamPlayer::finishLiveStream() {
+    if (!live_) return;
+    if (file_.finish()) loader_.setTotalSize(file_.size());
+}
+
 bool StreamPlayer::openDecoders(double startSeconds) {
     closeDecoders();
     if (!video_.openReader(&videoView_, startSeconds)) {
@@ -372,7 +444,7 @@ bool StreamPlayer::openDecoders(double startSeconds) {
     // not a failure.
     hasAudio_ = audio_.openReader(&audioView_, startSeconds);
     decoderOpenFailed_ = false;
-    if (duration_ <= 0) duration_ = video_.durationSeconds();
+    if (!live_ && duration_ <= 0) duration_ = video_.durationSeconds();
     return true;
 }
 
@@ -416,6 +488,10 @@ void StreamPlayer::seek(double seconds) {
     if (stage_ == StreamStage::Uninitialized ||
         stage_ == StreamStage::Failed)
         return;
+    // A live stream has no known duration and no seekable timeline:
+    // the panel offers no seek control, and a resync restarts the
+    // player instead of seeking. Ignore seeks in live mode.
+    if (live_) return;
     seconds = std::max(0.0, std::min(duration_, seconds));
     position_ = seconds;
     // Seeking inside the already-buffered range keeps the buffered
@@ -517,6 +593,32 @@ std::vector<StreamPlayer::AudioChunk> StreamPlayer::takeAudioChunks() {
 void StreamPlayer::decodeAhead() {
     if (stage_ != StreamStage::Ready && stage_ != StreamStage::Started)
         return;
+    if (live_ && !file_.complete()) {
+        // Keep every live demuxer at least kLiveReadMarginBytes behind
+        // the downloaded frontier. FFmpeg's AVIO returns a SHORT read
+        // (not EAGAIN) when a demuxer request straddles the frontier,
+        // and the mov demuxer treats a short sample read as a corrupt
+        // ("partial file") packet it cannot recover from; an EAGAIN
+        // from the buffer refill also sticks in the AVIO context until
+        // a seek. The margin must exceed the largest single demuxer
+        // read (a video keyframe sample) — 128 KiB covers typical live
+        // content; a larger sample would still risk a straddling read.
+        // The cost is up to ~128 KiB of lag behind the live edge,
+        // which is normal live latency. Once the stream ends and the
+        // file is marked complete (finishLiveStream), the tail decodes
+        // without the margin.
+        constexpr int64_t kLiveReadMarginBytes = 128 * 1024;
+        int64_t frontier = file_.downloadedUntil(0);
+        int64_t vpos = video_.readPosition();
+        int64_t apos = hasAudio_ ? audio_.readPosition() : -1;
+        bool tooClose =
+            (vpos >= 0 && frontier - vpos < kLiveReadMarginBytes) ||
+            (apos >= 0 && frontier - apos < kLiveReadMarginBytes);
+        if (tooClose) {
+            waiting_ = playing_;
+            return;
+        }
+    }
     // Video: decode frames while their pts is at or behind the clock;
     // keep the latest as the displayed frame.
     bool gotFrame = false;
@@ -542,8 +644,8 @@ void StreamPlayer::decodeAhead() {
             if (pts > position_ + 0.5) break;
         }
     }
-    waiting_ = playing_ && !gotFrame && position_ < duration_ &&
-               !file_.complete();
+    waiting_ = playing_ && !gotFrame && !file_.complete() &&
+               (live_ || position_ < duration_);
 }
 
 bool StreamPlayer::tick(double nowSeconds) {
@@ -561,9 +663,17 @@ bool StreamPlayer::tick(double nowSeconds) {
     }
 
     if (stage_ == StreamStage::Initializing) {
-        // The decoders need the header (chunk 0) before they can open.
+        // The decoders need the header before they can open. A
+        // fixed-size stream waits for the first chunk (256 KiB); a
+        // live stream waits for kLiveReadMarginBytes (see decodeAhead)
+        // so the demuxer never opens on a frontier it can straddle —
+        // a failed open is retried on the next tick as more segments
+        // arrive, and a short stream opens once marked complete.
         int64_t headerBytes = file_.downloadedUntil(0);
-        int64_t need = std::min<int64_t>(kStreamChunkSize, file_.size());
+        int64_t need = live_
+                           ? 128 * 1024
+                           : std::min<int64_t>(kStreamChunkSize,
+                                               file_.size());
         if (headerBytes >= need || file_.complete()) {
             double start = pendingSeek_ >= 0 ? pendingSeek_ : 0;
             if (openDecoders(start)) {
@@ -598,7 +708,8 @@ bool StreamPlayer::tick(double nowSeconds) {
         bool hadFrame = hasFrame_;
         decodeAhead();
         newFrame = hasFrame_ && (!hadFrame || framePts_ != prevPts);
-        if (playing_ && position_ < duration_ && !hasFrame_) waiting_ = true;
+        if (playing_ && (live_ || position_ < duration_) && !hasFrame_)
+            waiting_ = true;
     } else {
         waiting_ = false;
     }

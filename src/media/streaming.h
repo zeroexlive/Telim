@@ -108,8 +108,18 @@ public:
     // Streaming mode: create an empty sparse temp file of `totalSize`
     // bytes at `tempPath` (the file is created, not the data).
     bool create(const std::string &tempPath, int64_t totalSize);
+    // Grow a streaming file (live streams have no known total size:
+    // the file starts at an initial capacity and doubles as segments
+    // arrive). Only grows; returns false when newTotalSize is not
+    // larger or the extension fails. Downloaded ranges are untouched.
+    bool grow(int64_t newTotalSize);
     // Local mode: reference an existing complete file (read-only).
     bool openLocal(const std::string &path);
+    // End of stream (live only): truncate the file's total size to the
+    // contiguous downloaded prefix, so the file reads as complete and
+    // the decoders can play the tail and reach EOF. Returns false when
+    // nothing has been downloaded yet.
+    bool finish();
 
     const std::string &path() const { return path_; }
     int64_t size() const { return totalSize_; }
@@ -140,8 +150,12 @@ private:
 // One decoder's view into a RangeFile: a private read position over the
 // shared downloaded ranges. A read that hits a gap while the file is
 // incomplete returns AVERROR(EAGAIN); at end of a complete file it
-// returns AVERROR_EOF. Seeking is position-only (the file is random
-// access); the decoders never write.
+// returns AVERROR_EOF. A SHORT read is never returned on an incomplete
+// file: the mov demuxer treats a short read as a complete (partial)
+// box/packet ("partial file" corruption) and cannot recover, so a read
+// that cannot be satisfied in full waits for more data instead. Seeking
+// is position-only (the file is random access); the decoders never
+// write.
 class RangeFileView : public IoReader {
 public:
     explicit RangeFileView(RangeFile *file) : file_(file) {}
@@ -182,6 +196,11 @@ public:
     void markFailed(int64_t offset, int64_t limit);  // re-queue later
 
     void setFetchHandler(FetchFn fn) { fetch_ = std::move(fn); }
+    // Grow-only total size (live streams: the file grows as segments
+    // arrive; the loader's clamping/progress follow the new size).
+    void setTotalSize(int64_t totalSize) {
+        if (totalSize > totalSize_) totalSize_ = totalSize;
+    }
     // Pump one fetch: pop nextFetch() and invoke the handler. Returns
     // false when there is nothing to fetch.
     bool pumpOne();
@@ -242,6 +261,23 @@ public:
     // pump the loader (tick() does it when a handler is set).
     bool openStream(const std::string &tempPath, int64_t totalSize,
                     double durationSeconds);
+    // Open a LIVE stream: no known total size and no known duration.
+    // The file starts sparse at `initialCapacityBytes` and grows
+    // (doubling) as segments arrive via appendLiveBytes(). No fetch
+    // handler is used: the caller (the segment feeder) delivers bytes
+    // directly. The player never ends on duration (there is none) and
+    // never seeks — a resync is a close + openLiveStream.
+    bool openLiveStream(const std::string &tempPath,
+                        int64_t initialCapacityBytes);
+    bool isLiveStream() const { return live_; }
+    // Append one segment's bytes at `offset` (growing the file first
+    // when needed). Returns false when not in live mode, on a bad
+    // offset, or when the bytes did not land.
+    bool appendLiveBytes(int64_t offset, const uint8_t *data, size_t size);
+    // End of a live stream: mark the temp file complete at the
+    // downloaded frontier so the decoders can play the tail and reach
+    // EOF. No-op when not in live mode.
+    void finishLiveStream();
     void close();
 
     // The fetch handler receives (offset, limit, priority) and must
@@ -260,7 +296,9 @@ public:
     float volume() const { return volume_; }
 
     // True while playing but the next frame/audio data is not buffered
-    // yet — the viewer draws the waiting spinner over the frame.
+    // yet — the viewer draws the waiting spinner over the frame. For
+    // a live stream the duration is unknown, so "not buffered yet"
+    // means "no frame decoded on this tick while playing".
     bool waiting() const { return waiting_; }
     // Buffered seconds ahead of the play position.
     double bufferedSeconds() const;
@@ -355,6 +393,7 @@ private:
     double audioClock_ = -1;
     double pendingSeek_ = -1;  // seek target waiting for header data
     bool decoderOpenFailed_ = false;
+    bool live_ = false;  // openLiveStream mode: unknown size/duration
 };
 
 }  // namespace telim::media

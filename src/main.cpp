@@ -40,6 +40,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -78,6 +79,7 @@
 #include "ui/iv.h"
 #include "ui/kit.h"
 #include "ui/live_stream.h"
+#include "ui/live_stream_feeder.h"
 #include "ui/media_viewer.h"
 #include "ui/menu.h"
 #include "ui/news.h"
@@ -877,6 +879,10 @@ bool g_closeSecretConfirmOpen = false;  // close-secret-chat confirm box
 int64_t g_closeSecretChatId = 0;  // chat id awaiting close confirmation
 std::string g_pendingRemoveAccountId;  // account awaiting remove confirm
 telim::ui::mediaviewer::ViewerState g_viewer;
+// OCR packaging dev override (TELIM_DEBUG_OCR=1): run recognition
+// once the viewer has loaded — set in main(), consumed after
+// drawMediaViewer (see above).
+bool g_ocrAutoRun = false;
 telim::ui::stories::StoriesState g_stories;
 telim::ui::playerbar::PlayerBarState g_playerBar;
 std::optional<telim::editor::EditorState> g_editor;
@@ -922,6 +928,25 @@ telim::newsui::NewsUiState g_newsUi;
 // TELIM_DEBUG_LIVESTREAM dev override in main().
 telim::ui::livestream::LiveStreamState g_liveStream;
 telim::ui::livestream::LivePlayer g_livePlayer;
+// Stream tranche: the segment feeder driving the live panel (polls
+// getGroupCallStreams, fetches segments in time order, appends them
+// to the player's growing RangeFile). g_liveMockSource drives it in
+// TELIM_DEBUG_LIVESTREAM_SEGMENTS mode with canned TDLib-shaped
+// responses; g_liveMockResponses are those replies, queued during the
+// feeder tick and routed to the feeder right after (the feeder
+// matches them by @extra, which is only assigned once send()
+// returns — so a synchronous mock reply cannot be routed inside
+// send() itself).
+telim::ui::livestream::SegmentFeeder g_liveFeeder;
+std::unique_ptr<telim::ui::livestream::MockSegmentSource> g_liveMockSource;
+std::vector<Json> g_liveMockResponses;
+int64_t g_liveMockExtra = 0;
+bool g_liveFeederStarted = false;  // start once per panel opening
+bool g_liveMockViewers = false;    // simulate viewer counts in mock mode
+bool g_liveEnded = false;          // end-of-stream tail grace finished
+int64_t g_liveEndMs = 0;           // when the feeder reported Ended
+std::string g_liveTempPath;        // live RangeFile temp file
+int g_liveTempCounter = 0;
 // Boxes group C: story boxes, reactions settings, star-gift /
 // sticker-creator clusters, select-future-owner box. Drawn by
 // draw_features() below; opened by the TELIM_DEBUG_STORY_DRAFT /
@@ -1227,6 +1252,13 @@ void applyUpdates(const std::vector<Json> &updates) {
         if (telim::calls::applyUpdateGroupCallVerificationState(
                 g_callsState.activeGroupCall, frame))
             continue;
+        // Stream tranche: the live-stream feeder observes
+        // updateGroupCall (viewer count, stream ended) without
+        // consuming the frame — the calls state machine still owns
+        // it — and consumes getGroupCallStreams /
+        // getGroupCallStreamSegment responses matched by @extra.
+        g_liveFeeder.observeUpdateGroupCall(frame);
+        if (g_liveFeeder.onResponse(frame)) continue;
         int64_t pinnedChatId = g_selectedChatId;
         if (const Json *cid = frame.find("chat_id"))
             pinnedChatId = cid->asInt();
@@ -1412,6 +1444,163 @@ void pumpStreamingDownloads() {
                 (std::streamsize)bytes.size());
         if (in.gcount() != (std::streamsize)bytes.size()) continue;
         g_viewer.player->deliverRange(r.begin, bytes.data(), bytes.size());
+    }
+}
+
+// Live-stream segment pump (Stream tranche): drives the feeder once
+// per frame while the live panel is open. Called from frame() next to
+// the panel draw. The feeder tick sends requests; mock replies are
+// queued during the tick and routed right after (see the
+// g_liveMockResponses note at the globals); a resync restarts the
+// player on a fresh temp file before the feeder continues.
+void pumpLiveStream() {
+    using telim::ui::livestream::FeederState;
+    using telim::ui::livestream::SegmentFeeder;
+    if (!g_liveStream.open) {
+        if (g_liveFeederStarted ||
+            g_liveFeeder.state() != FeederState::Idle) {
+            g_liveFeeder.stop();
+            g_livePlayer.close();
+            g_liveMockSource.reset();
+            g_liveMockResponses.clear();
+            g_liveFeederStarted = false;
+            g_liveMockViewers = false;
+            g_liveEnded = false;
+            g_liveEndMs = 0;
+            if (!g_liveTempPath.empty()) {
+                std::error_code ec;
+                std::filesystem::remove(g_liveTempPath, ec);
+                g_liveTempPath.clear();
+            }
+        }
+        return;
+    }
+    if (!g_liveStream.isSegmentTransport()) return;
+    // Start the feeder once per panel opening.
+    if (!g_liveFeederStarted) {
+        g_liveFeederStarted = true;
+        g_liveFeeder.setDeliverFn(
+            [](int64_t offset, const uint8_t *data, size_t size) {
+                g_livePlayer.appendLiveBytes(offset, data, size);
+            });
+        if (g_liveStream.groupCallId > 0) {
+            if (!g_liveTempPath.empty()) {
+                std::error_code ec;
+                std::filesystem::remove(g_liveTempPath, ec);
+            }
+            g_liveTempPath =
+                std::filesystem::temp_directory_path().string() +
+                "/telim-live-" +
+                std::to_string(g_liveTempCounter++) + ".bin";
+            if (!g_livePlayer.openLiveStream(g_liveTempPath)) {
+                g_liveStream.statusLine = "Could not open the live player.";
+                g_liveFeeder.stop();
+                return;
+            }
+            // Autoplay: a live stream is expected to play on open.
+            // The player only accepts play() once Ready, so the pump
+            // re-asserts it below when the decoders have opened.
+            g_liveStream.playing = true;
+            g_liveFeeder.start(g_liveStream.groupCallId);
+        } else {
+            // No call id (e.g. the menu placeholder): the feeder
+            // reports honestly and stays Idle.
+            g_liveFeeder.start(0);
+        }
+    }
+    // Wall-clock ms for the feeder (same domain the mock source was
+    // begun in).
+    int64_t nowMs =
+        (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    SegmentFeeder::SendFn send = [&](const Json &req) -> int64_t {
+        if (g_liveMockSource) {
+            int64_t extra = ++g_liveMockExtra;
+            Json resp;
+            std::string type = req.tdType();
+            if (type == "getGroupCallStreams") {
+                resp = g_liveMockSource->streamsResponse(nowMs);
+            } else if (type == "getGroupCallStreamSegment") {
+                const Json *to = req.find("time_offset");
+                std::optional<Json> seg =
+                    to ? g_liveMockSource->segmentResponse(to->asInt(),
+                                                           nowMs)
+                       : std::nullopt;
+                if (seg) {
+                    resp = *seg;
+                } else {
+                    // Not recorded yet / dropped: empty Data — the
+                    // feeder treats it as a gap (retry, then resync).
+                    resp = Json::makeObj();
+                    resp.set("@type", Json::makeStr("data"));
+                    resp.set("data", Json::makeStr(""));
+                }
+            } else {
+                return 0;  // not a request the mock answers
+            }
+            resp.set("@extra", Json::makeInt(extra));
+            g_liveMockResponses.push_back(std::move(resp));
+            return extra;
+        }
+        if (!g_td.available()) return 0;
+        return g_td.send(req);
+    };
+    g_liveFeeder.tick(nowMs, send);
+    // Drain the mock replies queued during the tick.
+    for (const Json &resp : g_liveMockResponses)
+        g_liveFeeder.onResponse(resp);
+    g_liveMockResponses.clear();
+    // Resync: restart the player on a fresh temp file, then let the
+    // feeder re-deliver the cached init and continue at the edge.
+    // The user's play/pause choice survives the restart.
+    if (g_liveFeeder.resyncRequested()) {
+        bool wasPlaying = g_liveStream.playing;
+        g_livePlayer.close();
+        if (!g_liveTempPath.empty()) {
+            std::error_code ec;
+            std::filesystem::remove(g_liveTempPath, ec);
+        }
+        g_liveTempPath =
+            std::filesystem::temp_directory_path().string() +
+            "/telim-live-" + std::to_string(g_liveTempCounter++) + ".bin";
+        if (g_livePlayer.openLiveStream(g_liveTempPath))
+            g_liveStream.playing = wasPlaying;
+        else
+            g_liveStream.playing = false;
+        g_liveFeeder.acknowledgeResync();
+    }
+    // The player only accepts play() once its decoders have opened
+    // (Ready); re-assert autoplay / the user's Play choice here.
+    if (g_livePlayer.player && g_liveStream.playing &&
+        !g_livePlayer.player->playing() &&
+        g_livePlayer.player->stage() ==
+            telim::media::StreamStage::Ready)
+        g_livePlayer.player->play();
+    // Sync feeder state into the panel.
+    g_liveStream.statusLine = g_liveFeeder.statusText();
+    if (g_liveFeeder.viewerCount() >= 0)
+        g_liveStream.setViewerCount(g_liveFeeder.viewerCount());
+    if (g_liveMockViewers) {
+        // Mock viewer counts drift a little so the label visibly
+        // updates while the mock stream plays.
+        int64_t slot = nowMs / 2000;
+        g_liveStream.setViewerCount(128 + (int32_t)(slot % 7) - 3);
+    }
+    if (g_liveFeeder.streamEnded()) {
+        g_liveStream.streamEnded = true;
+        // Mark the temp file complete so the decoders can play the
+        // buffered tail, then pause once the tail has had a chance
+        // to decode (2 s grace) instead of freezing mid-stream.
+        if (!g_liveEnded) {
+            g_liveEnded = true;
+            g_liveEndMs = nowMs;
+            if (g_livePlayer.player) g_livePlayer.player->finishLiveStream();
+        }
+        if (nowMs - g_liveEndMs >= 2000) {
+            if (g_livePlayer.player) g_livePlayer.player->pause();
+            g_liveStream.playing = false;
+        }
     }
 }
 
@@ -2739,6 +2928,16 @@ void drawOverlayBoxes(cui_ctx *ui) {
     if (g_viewer.open) {
         telim::ui::mediaviewer::drawMediaViewer(
             ui, g_viewer, g_audio, g_mock ? nullptr : &g_api);
+    }
+    // OCR packaging dev override (TELIM_DEBUG_OCR=1): run recognition
+    // once the viewer has loaded its item. loadItem() resets the OCR
+    // state per item, so running it at startup — before the first
+    // frame — would be wiped before it could ever draw.
+    if (g_ocrAutoRun && g_viewer.open && g_viewer.loaded &&
+        !g_viewer.item.path.empty()) {
+        g_ocrAutoRun = false;
+        telim::media::startOcr(g_viewer.ocr, g_viewer.item.path);
+        g_viewer.ocr.panelOpen = true;
     }
     if (g_stories.open) {
         telim::ui::stories::drawStoriesViewer(
@@ -4168,7 +4367,9 @@ void draw_features(cui_ctx *ui) {
     telim::newsui::drawNewsSources(ui, g_news, g_newsUi, g_mock);
     telim::newsui::drawNewsHiddenChannels(ui, g_news, g_newsUi, g_mock);
     // Completion C: live-stream viewer panel (mock/local playback
-    // through the StreamPlayer; live transport honestly unavailable).
+    // through the StreamPlayer; segment-fed live playback through the
+    // feeder — pumpLiveStream drives the fetch loop once per frame).
+    pumpLiveStream();
     if (g_liveStream.open)
         telim::ui::livestream::drawLiveStreamPanel(ui, g_liveStream,
                                                    g_livePlayer, &g_audio);
@@ -4227,10 +4428,12 @@ void activateMenuRow(cui_ctx *ui, const std::string &id) {
                          nullptr);
         }
     } else if (id == "live-stream") {
-        // Completion C: live-stream viewer. Mock mode plays the demo
+        // Stream tranche: live-stream viewer. Mock mode plays the demo
         // video as a labelled MOCK stream; live mode opens the panel
-        // with the transport honestly unavailable (no segment fetcher
-        // yet) — it never pretends to play live video.
+        // and starts the segment feeder for the call — with no call id
+        // from the menu the feeder honestly reports that no live
+        // stream is selected (a real call id comes from the call's
+        // own UI, which does not exist yet — see the report).
         if (g_mock && !g_fixturesDir.empty()) {
             g_liveStream.openMock("Demo live stream", "Telegram News",
                                   g_fixturesDir + "/video.mp4", 3.0);
@@ -4938,6 +5141,11 @@ int main(int argc, char **argv) {
             g_storiesDirty = true;
     });
     g_audio.init();
+    // OCR packaging: probe the platform OCR engine once at startup.
+    // The viewer and Settings read the snapshot (media/ocr.h); the
+    // probe is display-only — recognition re-probes on demand, so a
+    // stale snapshot can only ever show an out-of-date label.
+    telim::media::ocrSetStartupEngine(telim::media::ocrProbeEngine());
     for (int i = 1; i < argc; i++)
         if (std::strcmp(argv[i], "--mock") == 0) g_mock = true;
     // Dev overrides for screenshots (mock mode):
@@ -4980,6 +5188,24 @@ int main(int argc, char **argv) {
             }
         }
     }
+    // OCR packaging dev overrides (mock-mode screenshots):
+    // TELIM_DEBUG_OCR_IMAGE=<png> opens the viewer on that image
+    // instead of the Media chat photo; TELIM_DEBUG_OCR=1 runs
+    // recognition on the open viewer once it has loaded (see the
+    // g_ocrAutoRun check after drawMediaViewer) and opens the OCR
+    // panel. The recognised text always comes from the real engine
+    // (or the panel shows the honest Unavailable state).
+    if (const char *oi = std::getenv("TELIM_DEBUG_OCR_IMAGE")) {
+        if (std::filesystem::is_regular_file(oi)) {
+            telim::ui::mediaviewer::ViewerItem item;
+            item.kind = "photo";
+            item.path = oi;
+            item.title = "OCR test image";
+            item.isLocal = true;
+            telim::ui::mediaviewer::openViewer(g_viewer, std::move(item));
+        }
+    }
+    if (std::getenv("TELIM_DEBUG_OCR")) g_ocrAutoRun = true;
     // Profiles + settings tranche dev overrides (mock mode):
     // TELIM_DEBUG_SETTINGS=<section> opens Settings on that screen
     // (e.g. main, privacy, chat, notifications, datastorage, calls,
@@ -5078,6 +5304,51 @@ int main(int argc, char **argv) {
                               g_fixturesDir + "/video.mp4", 3.0);
         g_liveStream.addChatMessage(
             {"Alice", "Hello from the mock chat!", 0, false});
+    }
+    // Stream tranche dev override: TELIM_DEBUG_LIVESTREAM_SEGMENTS=1
+    // opens the live panel in segment-fed mock mode — the same fetch
+    // loop, fed by a locally generated fragmented-MP4 file through
+    // canned TDLib-shaped responses (no Telegram involved). =gap
+    // delays one segment by 10 s (visible waiting state, then
+    // recovery); =drop drops one segment (retry, then resync to the
+    // live edge). The stream ends on its own a couple of segments
+    // after the last segment, showing the "Stream ended" state.
+    if (const char *dls = std::getenv("TELIM_DEBUG_LIVESTREAM_SEGMENTS")) {
+        std::string mode = dls;
+        std::string srcPath =
+            std::filesystem::temp_directory_path().string() +
+            "/telim-stream-mock.mp4";
+        if (telim::media::writeFragmentedMp4File(srcPath, 320, 240, 3.0)) {
+            std::ifstream in(srcPath, std::ios::binary);
+            std::vector<uint8_t> bytes(
+                (std::istreambuf_iterator<char>(in)),
+                std::istreambuf_iterator<char>());
+            if (!bytes.empty()) {
+                auto src = std::make_unique<
+                    telim::ui::livestream::MockSegmentSource>(
+                    std::move(bytes), 500, 1700000000000LL);
+                telim::ui::livestream::MockSegmentFaults faults;
+                if (mode == "gap") {
+                    faults.delaySegment = 3;
+                    faults.delayTicksMs = 10000;
+                } else if (mode == "drop") {
+                    faults.dropSegment = 3;
+                }
+                src->setFaults(faults);
+                int64_t nowMs =
+                    (int64_t)std::chrono::duration_cast<
+                        std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count();
+                src->begin(nowMs);
+                g_liveMockSource = std::move(src);
+                g_liveMockViewers = true;
+                g_liveStream.openSegmentMock(1, "Demo live stream",
+                                             "Telegram News");
+                g_liveStream.addChatMessage(
+                    {"Alice", "Hello from the mock chat!", 0, false});
+            }
+        }
     }
     // Completion C dev override (mock mode): TELIM_DEBUG_VIDEO_EDITOR=1
     // opens the video editor on the demo clip, so the video/audio

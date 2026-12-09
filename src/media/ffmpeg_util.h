@@ -175,6 +175,11 @@ public:
     bool valid() const { return valid_; }
     double durationSeconds() const { return duration_; }
 
+    // Logical read position of the demuxer (bytes from the start of
+    // the source), or -1 when not open. The streaming player uses it
+    // to keep a live demuxer behind the download frontier.
+    int64_t readPosition() const;
+
     // Decode the next audio frame. Returns false at end of stream, on
     // error, or when the data is not available yet (streaming: retry
     // later). `ptsSeconds` is the chunk's presentation time.
@@ -222,6 +227,11 @@ public:
     double durationSeconds() const { return duration_; }
     int width() const { return width_; }
     int height() const { return height_; }
+
+    // Logical read position of the demuxer (bytes from the start of
+    // the source), or -1 when not open. The streaming player uses it
+    // to keep a live demuxer behind the download frontier.
+    int64_t readPosition() const;
 
     // Decode the next frame to RGBA. Returns false at end of stream or
     // on error. `ptsSeconds` is the frame's presentation time.

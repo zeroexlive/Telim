@@ -54,4 +54,14 @@ struct DemoImage {
 };
 DemoImage makeDemoPattern(int w, int h, int frame = 0);
 
+// Fragmented MP4 (one moof+mdat fragment per keyframe) with the same
+// test-pattern video + AAC audio as the demo video.mp4. The live-
+// stream segment mock splits it at fragment boundaries: every
+// segment starts at a box boundary, so init + live-fragment splices
+// on a resync stay demuxable. A plain MP4 cannot be produced
+// progressively with moov first, so a live "MPEG-4" segment stream
+// must be fragmented — this is the form the mock simulates.
+bool writeFragmentedMp4File(const std::string &path, int w, int h,
+                            double seconds, int fps = 25);
+
 }  // namespace telim::media

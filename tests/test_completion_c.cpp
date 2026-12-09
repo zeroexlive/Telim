@@ -11,6 +11,12 @@
 //          src/media/audio.cpp src/media/ffmpeg_util.cpp
 //          build/_deps/cui-build/libcui.a -o /tmp/test_completion_c
 // (run from ~/workspace/telim/work-c; see CMakeLists.txt)
+// OCR packaging: the suite also covers the absent-engine branch
+// (PATH scrubbed so no tesseract can be found), the --list-langs
+// handling (unknown language fails honestly), TSV edge cases and
+// OcrState::statusText() for every status. Present-branch checks
+// only run when a real engine exists and are skipped with a note
+// otherwise — the suite never fails for a missing optional engine.
 
 #include <cctype>
 #include <cmath>
@@ -261,15 +267,17 @@ void testLiveStream(const std::string &dir) {
     CHECK(st.chat.size() == 2);
     CHECK(st.chat[1].paid);
     CHECK(st.chat[0].date != 0);  // date is stamped when missing
-    // Live mode: opens, but the transport is honestly unavailable —
-    // no fake frames, no fake viewers.
+    // Live mode: opens with the segment transport (the feeder drives
+    // it — see test_live_stream); no fake frames, no fake viewers.
     LiveStreamState live;
     live.openLive(42, "Channel live", "News Channel");
     CHECK(live.open && live.isLive);
     CHECK(!live.isMock());
     CHECK(live.groupCallId == 42);
     CHECK(live.viewerLabel() == "No viewers yet");
-    CHECK(live.transportNote.find("not connected") != std::string::npos);
+    CHECK(live.isSegmentTransport());
+    CHECK(live.transportNote.find("getGroupCallStreamSegment") !=
+          std::string::npos);
     live.close();
     CHECK(!live.open && !live.isLive);
     // TDLib request builders (td_api.tl:16262 / :16270).
@@ -279,9 +287,11 @@ void testLiveStream(const std::string &dir) {
     CHECK(streams.find("\"group_call_id\":42") != std::string::npos);
     std::string seg =
         telim::ui::livestream::buildGetGroupCallStreamSegmentRequest(
-            42, 5000, 1, 0, 2);
+            42, 5000, 1, 0,
+            telim::ui::livestream::StreamVideoQuality::Full);
     CHECK(seg.find("getGroupCallStreamSegment") != std::string::npos);
     CHECK(seg.find("\"time_offset\":5000") != std::string::npos);
+    CHECK(seg.find("groupCallVideoQualityFull") != std::string::npos);
     // Mock playback through the real StreamPlayer (local file).
     telim::ui::livestream::LivePlayer player;
     CHECK(player.openLocal(dir + "/trim-src.mp4"));
@@ -329,6 +339,205 @@ void testOcrTsv() {
     CHECK(empty.text().empty());
 }
 
+void testOcrStatusText() {
+    OcrState idle;
+    CHECK(idle.status == telim::media::OcrStatus::Idle);
+    CHECK(idle.statusText() == "OCR has not run on this image.");
+    CHECK(idle.lang == "eng");
+    CHECK(idle.languages.empty());
+    OcrState unav;
+    unav.status = telim::media::OcrStatus::Unavailable;
+    CHECK(unav.statusText().find("not available") != std::string::npos);
+    unav.error = "no tesseract binary was found on PATH";
+    CHECK(unav.statusText().find("no tesseract") != std::string::npos);
+    OcrState running;
+    running.status = telim::media::OcrStatus::Running;
+    CHECK(running.statusText().find("Recognising") != std::string::npos);
+    OcrState done;
+    done.status = telim::media::OcrStatus::Done;
+    CHECK(done.statusText() == "0 words recognised");
+    telim::media::OcrWord w;
+    w.text = "Hi";
+    OcrResult one;
+    one.words.push_back(w);
+    done.result = one;
+    CHECK(done.statusText() == "1 word recognised");
+    OcrResult two = one;
+    two.words.push_back(w);
+    done.result = two;
+    CHECK(done.statusText() == "2 words recognised");
+    OcrState failed;
+    failed.status = telim::media::OcrStatus::Failed;
+    failed.error = "the OCR engine exited with an error";
+    CHECK(failed.statusText().find("OCR failed:") != std::string::npos);
+    CHECK(failed.statusText().find("exited with an error") !=
+          std::string::npos);
+}
+
+void testOcrTsvEdge() {
+    // CRLF endings, a short row, a non-word level, bad numbers.
+    const char *tsv =
+        "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\t"
+        "top\twidth\theight\tconf\ttext\r\n"
+        "5\t1\t1\t1\t1\t1\t0\t0\t10\t10\t99.0\tOne\r\n"
+        "5\t1\t1\t1\t1\t2\t10\t0\r\n"          // short row: ignored
+        "3\t1\t1\t1\t1\t0\t0\t0\t10\t10\t-1\tpara\r\n"  // level 3: ignored
+        "5\t1\t1\t1\t1\t2\tx\ty\tw\th\tabc\tTwo\r\n"  // bad numbers -> 0
+        "5\t1\t2\t1\t1\t1\t0\t40\t10\t10\t50.5\tThree\r\n";
+    OcrResult r = telim::media::parseTesseractTsv(tsv);
+    CHECK(r.words.size() == 3);
+    CHECK(r.words[0].text == "One");
+    CHECK(r.words[1].text == "Two");
+    CHECK(r.words[1].x == 0 && r.words[1].y == 0);
+    CHECK(std::fabs(r.words[1].confidence - 0.0f) < 0.01f);
+    CHECK(r.words[2].text == "Three");
+    CHECK(r.words[2].line != r.words[0].line);  // new block = new line
+    CHECK(r.text() == "One Two\nThree");
+    // Header only, garbage with no header, and an empty-text word row.
+    OcrResult h = telim::media::parseTesseractTsv(
+        "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\t"
+        "top\twidth\theight\tconf\ttext\n");
+    CHECK(h.empty());
+    OcrResult g = telim::media::parseTesseractTsv("not a tsv at all\n");
+    CHECK(g.empty());
+    const char *tsv2 =
+        "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\t"
+        "top\twidth\theight\tconf\ttext\n"
+        "5\t1\t1\t1\t1\t1\t0\t0\t10\t10\t90.0\t\n"
+        "5\t1\t1\t1\t1\t2\t20\t0\t10\t10\t90.0\tKept\n";
+    OcrResult r2 = telim::media::parseTesseractTsv(tsv2);
+    CHECK(r2.words.size() == 1);
+    CHECK(r2.words[0].text == "Kept");
+}
+
+// Renders "HELLO" with Telim's own editor font onto a white image
+// and writes it as PNG. Returns the path, or "" on failure.
+std::string writeHelloImage(const std::string &dir,
+                            const std::string &name) {
+    telim::editor::Image white;
+    white.w = 640;
+    white.h = 240;
+    white.rgba.assign((size_t)640 * 240 * 4, 255);
+    telim::editor::Scene scene;
+    telim::editor::SceneItem it;
+    it.kind = telim::editor::ItemKind::Text;
+    it.text = "HELLO";
+    it.textStyle = telim::editor::TextStyle::Plain;
+    it.color = telim::editor::Rgb{0, 0, 0, 255};
+    it.size = 0.35f;
+    it.scale = 0.5f;
+    scene.add(std::move(it));
+    telim::editor::Image baked = white;
+    telim::editor::bakeScene(baked, white, scene, 640, 240, 0, 0);
+    telim::media::Image mediaBaked;
+    mediaBaked.w = baked.w;
+    mediaBaked.h = baked.h;
+    mediaBaked.rgba = baked.rgba;
+    std::vector<uint8_t> png;
+    if (!telim::media::encodePng(mediaBaked, png)) return "";
+    std::string path = dir + "/" + name;
+    std::ofstream f(path, std::ios::binary);
+    if (!f) return "";
+    f.write((const char *)png.data(), (std::streamsize)png.size());
+    return f ? path : "";
+}
+
+void testOcrAbsent() {
+    // Scrub PATH so no tesseract can be found, and drop any
+    // TESSDATA_PREFIX the ambient environment set. Everything below
+    // must stay honest: no engine, no text, no crash.
+    const char *oldPath = std::getenv("PATH");
+    std::string savedPath = oldPath ? oldPath : "";
+    const char *oldTess = std::getenv("TESSDATA_PREFIX");
+    std::string savedTess = oldTess ? oldTess : "";
+    bool hadTess = oldTess != nullptr;
+    std::string emptyDir = std::filesystem::temp_directory_path().string() +
+                           "/telim-no-tesseract-" +
+                           std::to_string((long long)getpid());
+    std::filesystem::create_directories(emptyDir);
+    ::setenv("PATH", emptyDir.c_str(), 1);
+    ::unsetenv("TESSDATA_PREFIX");
+    std::string bin, version;
+    CHECK(!telim::media::ocrEngineAvailable(&bin, &version));
+    CHECK(bin.empty());
+    CHECK(version.empty());
+    telim::media::OcrEngineInfo info = telim::media::ocrProbeEngine();
+    CHECK(!info.present);
+    CHECK(info.path.empty());
+    CHECK(info.version.empty());
+    CHECK(info.languages.empty());
+    CHECK(telim::media::ocrAvailableLanguages().empty());
+    // The startup snapshot is a plain value: round-trip it.
+    telim::media::ocrSetStartupEngine(info);
+    CHECK(!telim::media::ocrStartupEngine().present);
+    // Runs fail honestly, never with fake text.
+    OcrResult out;
+    std::string err;
+    CHECK(!telim::media::runOcrFile("/tmp/does-not-matter.png", out, err));
+    CHECK(!err.empty());
+    CHECK(out.empty());
+    OcrState st;
+    telim::media::startOcr(st, "/tmp/does-not-matter.png");
+    CHECK(st.status == telim::media::OcrStatus::Unavailable);
+    CHECK(st.result.empty());
+    CHECK(!st.error.empty());
+    CHECK(st.statusText().find("not available") != std::string::npos);
+    // Restore the environment before any other test runs.
+    ::setenv("PATH", savedPath.c_str(), 1);
+    if (hadTess) ::setenv("TESSDATA_PREFIX", savedTess.c_str(), 1);
+    std::error_code ec;
+    std::filesystem::remove_all(emptyDir, ec);
+}
+
+void testOcrLanguages(const std::string &dir) {
+    std::string imgPath = writeHelloImage(dir, "ocr-lang-hello.png");
+    CHECK(!imgPath.empty());
+    telim::media::OcrEngineInfo info = telim::media::ocrProbeEngine();
+    if (!info.present) {
+        CHECK(info.languages.empty());
+        CHECK(telim::media::ocrAvailableLanguages().empty());
+        std::printf("note: no tesseract on PATH — language checks "
+                    "skipped\n");
+        return;
+    }
+    CHECK(!info.path.empty());
+    CHECK(info.version.rfind("tesseract", 0) == 0);
+    std::vector<std::string> langs = telim::media::ocrAvailableLanguages();
+    CHECK(!langs.empty());
+    bool hasEng = false, hasOsd = false;
+    for (const auto &l : langs) {
+        if (l == "eng") hasEng = true;
+        if (l == "osd") hasOsd = true;
+    }
+    CHECK(hasEng);
+    CHECK(!hasOsd);  // osd is the detector, not a text language
+    // Unknown language fails honestly — no fake text, empty result.
+    OcrResult out;
+    std::string err;
+    CHECK(!telim::media::runOcrFile(imgPath, out, err, "xx_not_a_lang"));
+    CHECK(!err.empty());
+    CHECK(out.empty());
+    OcrState st;
+    telim::media::startOcr(st, imgPath, "xx_not_a_lang");
+    CHECK(st.status == telim::media::OcrStatus::Failed);
+    CHECK(st.result.empty());
+    CHECK(!st.error.empty());
+    CHECK(st.lang == "xx_not_a_lang");
+    // A good run records the language and the engine version.
+    OcrState ok;
+    telim::media::startOcr(ok, imgPath, "eng");
+    CHECK(ok.status == telim::media::OcrStatus::Done);
+    CHECK(ok.lang == "eng");
+    CHECK(!ok.engine.empty());
+    CHECK(ok.engine.rfind("tesseract", 0) == 0);
+    CHECK(!ok.languages.empty());
+    // Startup snapshot round-trip with a real engine.
+    telim::media::ocrSetStartupEngine(info);
+    CHECK(telim::media::ocrStartupEngine().present);
+    CHECK(telim::media::ocrStartupEngine().version == info.version);
+    CHECK(telim::media::ocrStartupEngine().languages == info.languages);
+}
+
 void testOcrEngine(const std::string &dir) {
     std::string bin, version;
     bool available = telim::media::ocrEngineAvailable(&bin, &version);
@@ -352,32 +561,8 @@ void testOcrEngine(const std::string &dir) {
     CHECK(!err.empty());
     // Real recognition: text rendered by Telim's own editor font
     // (5x7 bitmap glyphs baked onto a white image) must come back.
-    telim::editor::Image white;
-    white.w = 640;
-    white.h = 240;
-    white.rgba.assign((size_t)640 * 240 * 4, 255);
-    telim::editor::Scene scene;
-    telim::editor::SceneItem it;
-    it.kind = telim::editor::ItemKind::Text;
-    it.text = "HELLO";
-    it.textStyle = telim::editor::TextStyle::Plain;
-    it.color = telim::editor::Rgb{0, 0, 0, 255};
-    it.size = 0.35f;
-    it.scale = 0.5f;
-    scene.add(std::move(it));
-    telim::editor::Image baked = white;
-    telim::editor::bakeScene(baked, white, scene, 640, 240, 0, 0);
-    telim::media::Image mediaBaked;
-    mediaBaked.w = baked.w;
-    mediaBaked.h = baked.h;
-    mediaBaked.rgba = baked.rgba;
-    std::vector<uint8_t> png;
-    CHECK(telim::media::encodePng(mediaBaked, png));
-    std::string imgPath = dir + "/ocr-hello.png";
-    {
-        std::ofstream f(imgPath, std::ios::binary);
-        f.write((const char *)png.data(), (std::streamsize)png.size());
-    }
+    std::string imgPath = writeHelloImage(dir, "ocr-hello.png");
+    CHECK(!imgPath.empty());
     OcrState st;
     telim::media::startOcr(st, imgPath);
     CHECK(st.status == telim::media::OcrStatus::Done);
@@ -390,6 +575,10 @@ void testOcrEngine(const std::string &dir) {
     CHECK(upper.find("HELLO") != std::string::npos);
     CHECK(st.statusText().find("recognised") != std::string::npos);
     // A blank image recognises nothing — and reports that, honestly.
+    telim::editor::Image white;
+    white.w = 640;
+    white.h = 240;
+    white.rgba.assign((size_t)640 * 240 * 4, 255);
     telim::editor::Image blank = white;
     telim::media::Image mediaBlank;
     mediaBlank.w = blank.w;
@@ -500,6 +689,10 @@ int main() {
     testTrimExport(tmp.dir);
     testLiveStream(tmp.dir);
     testOcrTsv();
+    testOcrStatusText();
+    testOcrTsvEdge();
+    testOcrAbsent();
+    testOcrLanguages(tmp.dir);
     testOcrEngine(tmp.dir);
     testDemoMedia();
     testVideoEditorState();
