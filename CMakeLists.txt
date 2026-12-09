@@ -109,6 +109,21 @@ target_sources(telim PRIVATE
                src/ui/iv.cpp
                src/ui/export.cpp)
 
+# Wallet + News tracks (P3): TON wallet data layer (BOC, toncenter
+# codecs, session model) + wallet UI, and the News feed model +
+# custom-MTProto request builders + CUI News section. The signing
+# engine, send-side BOC builder, live toncenter transport and News
+# MTProto transport are still open — see src/wallet/wallet.h and
+# src/news/news_requests.h; stubs refuse honestly, never fake.
+target_sources(telim PRIVATE
+               src/wallet/boc.cpp
+               src/wallet/toncenter.cpp
+               src/wallet/wallet.cpp
+               src/ui/wallet.cpp
+               src/news/news_model.cpp
+               src/news/news_requests.cpp
+               src/ui/news.cpp)
+
 # Tests — hand-compiled before this tranche; now CTest targets so
 # `ctest` in the build dir runs them all. Each test compiles the
 # sources it needs (see the compile command in each test file's
@@ -205,7 +220,8 @@ if(BUILD_TESTING)
                    src/ui/chat_helpers.cpp
                    src/api/managers.cpp src/apiwrap/api_wrap.cpp
                    src/tdlib_client.cpp src/ui/fluid/widgets.cpp
-                   src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp)
+                   src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp
+                   src/ui/wallet.cpp src/wallet/wallet.cpp)
     target_include_directories(test_profiles_settings PRIVATE src)
     target_compile_options(test_profiles_settings PRIVATE -Wall -Wextra)
     target_link_libraries(test_profiles_settings PRIVATE cui::cui)
@@ -309,7 +325,8 @@ if(BUILD_TESTING)
                    src/ui/chat_helpers.cpp
                    src/api/managers.cpp src/apiwrap/api_wrap.cpp
                    src/tdlib_client.cpp src/ui/fluid/widgets.cpp
-                   src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp)
+                   src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp
+                   src/ui/wallet.cpp src/wallet/wallet.cpp)
     target_include_directories(test_statistics PRIVATE src)
     target_compile_options(test_statistics PRIVATE -Wall -Wextra)
     target_link_libraries(test_statistics PRIVATE cui::cui)
@@ -317,4 +334,27 @@ if(BUILD_TESTING)
         target_link_libraries(test_statistics PRIVATE Td::TdJson)
     endif()
     add_test(NAME statistics COMMAND test_statistics)
+
+    # Wallet + News tracks: BOC + toncenter codecs, wallet session
+    # model, News feed state machine + MTProto request builders.
+    # Pure logic — no display needed.
+    add_executable(test_gram tests/test_gram.cpp
+                   src/wallet/boc.cpp src/wallet/toncenter.cpp)
+    target_include_directories(test_gram PRIVATE src)
+    target_compile_options(test_gram PRIVATE -Wall -Wextra)
+    add_test(NAME gram COMMAND test_gram)
+
+    add_executable(test_wallet tests/test_wallet.cpp
+                   src/wallet/wallet.cpp)
+    target_include_directories(test_wallet PRIVATE src)
+    target_compile_options(test_wallet PRIVATE -Wall -Wextra)
+    add_test(NAME wallet COMMAND test_wallet)
+
+    add_executable(test_news tests/test_news.cpp
+                   src/news/news_model.cpp src/news/news_requests.cpp
+                   src/ui/news.cpp)
+    target_include_directories(test_news PRIVATE src)
+    target_compile_options(test_news PRIVATE -Wall -Wextra)
+    target_link_libraries(test_news PRIVATE cui::cui)
+    add_test(NAME news COMMAND test_news)
 endif()

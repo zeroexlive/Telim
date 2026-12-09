@@ -9,6 +9,7 @@
 #include <cstdio>
 
 #include "data/profile.h"
+#include "ui/wallet.h"
 
 namespace telim::settingsui {
 
@@ -2115,11 +2116,16 @@ void drawCredits(cui_ctx *ui, SettingsUiState &st, Session &session,
                     nullptr))
         (void)0;
     if (st.creditsType == 1) {
-        // TON: the wallet is the P3 track — deferred placeholder, never
-        // a fake screen (settings.md §7).
-        note(ui, "TON balance and the wallet are the P3 wallet track. "
-                 "This screen will show the TON balance once the wallet "
-                 "lands — no fake balance is shown here.");
+        // TON: the wallet panel is the entry point (wallet track,
+        // src/ui/wallet.h). Balance, history and collectibles live
+        // there; this screen only links to it — no fake balance is
+        // shown here. requestOpenWalletPanel() is consumed by the
+        // wallet dialog host (drawWalletDialogs).
+        note(ui, "TON balance lives in the wallet panel.");
+        if (actionRow(ui, "Open wallet", true, hl, "credits/ton/open"))
+            telim::walletui::requestOpenWalletPanel();
+        note(ui, "The wallet opens over Settings; close it to return "
+                 "here.");
         return;
     }
     note(ui, "Stars balance: loaded from the server when live.");

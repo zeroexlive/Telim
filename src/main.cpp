@@ -49,6 +49,7 @@
 #include "data/settings_store.h"
 #include "media/audio.h"
 #include "media/ffmpeg_util.h"
+#include "news/news_model.h"
 #include "tdlib_client.h"
 #include "ui/boxes/peer_list_box.h"
 #include "ui/calls.h"
@@ -69,6 +70,7 @@
 #include "ui/kit.h"
 #include "ui/media_viewer.h"
 #include "ui/menu.h"
+#include "ui/news.h"
 #include "ui/passport.h"
 #include "ui/payments.h"
 #include "ui/player_bar.h"
@@ -78,6 +80,7 @@
 #include "ui/stories.h"
 #include "ui/tgw.h"
 #include "ui/tray.h"
+#include "ui/wallet.h"
 #include "ui/webauthn.h"
 
 namespace {
@@ -771,6 +774,13 @@ telim::payments::PaymentState g_paymentState;
 telim::iv::IvState g_ivState;
 telim::exporter::ExportState g_exportState;
 telim::info::StatsPageState g_statsPageState;
+// Wallet + News tracks (P3): wallet UI state, News controller + view
+// state. Drawn by draw_features() below; opened by the main-menu rows
+// (activateMenuRow) and the TELIM_DEBUG_WALLET / TELIM_DEBUG_NEWS
+// dev overrides in main().
+telim::walletui::WalletUiState g_walletState;
+telim::news::NewsController g_news;
+telim::newsui::NewsUiState g_newsUi;
 int g_statsOpen = 0;         // TELIM_DEBUG_STATS*: 0 none, 1 stats,
 // 2 message statistics, 3 revenue statistics
 int64_t g_statsMessageId = 0;
@@ -2968,6 +2978,27 @@ void draw_features(cui_ctx *ui) {
                                              g_td, g_mock);
     telim::webauthn::drawPasskeysIntroBox(ui, g_passkeyState, g_session,
                                           g_td, g_mock);
+    // Wallet + News tracks (P3). Wallet dialogs guard on their own
+    // state; News dialogs guard on the controller's *Open flags.
+    telim::walletui::drawWalletDialogs(ui, g_walletState, g_mock);
+    telim::newsui::drawNewsSection(ui, g_news, g_newsUi, g_mock);
+    telim::newsui::drawNewsSettings(ui, g_news, g_newsUi, g_mock);
+    telim::newsui::drawNewsInterests(ui, g_news, g_newsUi, g_mock);
+    telim::newsui::drawNewsSources(ui, g_news, g_newsUi, g_mock);
+    telim::newsui::drawNewsHiddenChannels(ui, g_news, g_newsUi, g_mock);
+    // News runtime pump (debounced saves, read-mark send/retry,
+    // batched events, metrics flush) — once a second is enough; all
+    // deadlines are second-granular. No transport exists yet, so live
+    // mode passes nullptr (stub refusal -> silent retries).
+    {
+        static int64_t lastNewsTick = 0;
+        int64_t now = (int64_t)std::time(nullptr);
+        if (now != lastNewsTick) {
+            lastNewsTick = now;
+            telim::newsui::tickNews(g_news, g_newsUi, nullptr, now,
+                                    g_mock);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- frame
@@ -2988,6 +3019,19 @@ void activateMenuRow(cui_ctx *ui, const std::string &id) {
         cui_toast_ex(ui, "Saved Messages is empty", nullptr);
     } else if (id == "settings") {
         g_fluid.settingsOpen = true;
+    } else if (id == "wallet") {
+        telim::walletui::openWalletPanel(g_walletState, g_mock);
+    } else if (id == "news") {
+        if (telim::news::newsAvailable(
+                g_mock ? telim::news::NewsMode::Mock
+                       : telim::news::NewsMode::Live,
+                /*transportReady=*/false)) {
+            telim::newsui::openNewsSection(g_news, g_newsUi, g_mock,
+                                           /*transportReady=*/false);
+        } else {
+            cui_toast_ex(ui, "News needs the custom MTProto transport (P3)",
+                         nullptr);
+        }
     } else if (id == "night-mode") {
         g_fluid.dark = !g_fluid.dark;
         g_fluid.save();
@@ -3713,6 +3757,15 @@ int main(int argc, char **argv) {
         g_statsPageState.open = true;
         g_statsOpen = 3;
     }
+    // TELIM_DEBUG_WALLET=<value> opens a wallet screen (mock-seeded);
+    // values are documented on openWalletDebug() in src/ui/wallet.h.
+    // TELIM_DEBUG_NEWS=<value> seeds mock News and opens the section
+    // (1/for-you, added, settings, interests) — see
+    // applyNewsDebugTrigger() in src/ui/news.h.
+    if (const char *dw = std::getenv("TELIM_DEBUG_WALLET"))
+        telim::walletui::openWalletDebug(g_walletState, dw);
+    if (telim::newsui::newsDebugEnvSet())
+        telim::newsui::applyNewsDebugTrigger(g_news, g_newsUi);
     cui_app_desc desc{};
     desc.title = "Telim";
     desc.width = 1440;   // Fluid reference size

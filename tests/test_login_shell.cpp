@@ -155,8 +155,15 @@ int main() {
         bool hasWallet = false, hasNews = false, hasSaved = false;
         bool hasSettings = false, hasNightMode = false, hasLogout = false;
         for (const MenuRow &r : rows) {
-            if (std::string(r.id) == "wallet") hasWallet = true;
-            if (std::string(r.id) == "news") hasNews = true;
+            if (std::string(r.id) == "wallet") {
+                hasWallet = true;
+                CHECK(r.enabled);  // wallet panel built (P3 track)
+            }
+            if (std::string(r.id) == "news") {
+                hasNews = true;
+                CHECK(r.enabled);  // News section built (P3 track;
+                                   // live gating happens at activation)
+            }
             if (std::string(r.id) == "saved") {
                 hasSaved = true;
                 CHECK(r.enabled);
@@ -176,8 +183,8 @@ int main() {
             // Disabled rows must explain themselves.
             if (!r.enabled) CHECK(r.disabledNote != nullptr);
         }
-        CHECK(!hasWallet);  // hidden: server app-config gate
-        CHECK(!hasNews);    // hidden: P3 custom track
+        CHECK(hasWallet);  // wallet panel built (P3 track)
+        CHECK(hasNews);    // News section built (P3 track)
         CHECK(hasSaved && hasSettings && hasNightMode && hasLogout);
         // Order follows window_main_menu.cpp setupMenu: profile first.
         CHECK(!rows.empty() && std::string(rows[0].id) == "profile");

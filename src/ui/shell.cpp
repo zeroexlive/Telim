@@ -123,14 +123,18 @@ std::string trim(const std::string &s) {
 }  // namespace
 
 std::vector<MenuRow> mainMenuRows() {
-    // Order follows window_main_menu.cpp setupMenu. Wallet/News are hidden
-    // (gated: wallet needs the server app-config, News is a P3 track).
+    // Order follows window_main_menu.cpp setupMenu. Wallet + News are
+    // P3 tracks, now built: Wallet opens the wallet panel; News opens
+    // the News section (gated at activation on newsAvailable() — live
+    // mode needs the custom MTProto transport, so it toasts there).
     return {
         {"profile", "My Profile", false, "Your profile arrives in P2"},
         {"new-group", "New Group", false, "Creating groups arrives in P2"},
         {"new-channel", "New Channel", false, "Creating channels arrives in P2"},
         {"contacts", "Contacts", false, "Contacts arrive in P2"},
         {"calls", "Calls", false, "Calls arrive in P3"},
+        {"wallet", "Wallet", true, nullptr},
+        {"news", "News", true, nullptr},
         {"saved", "Saved Messages", true, nullptr},
         {"settings", "Settings", true, nullptr},
         {"night-mode", "Night Mode", true, nullptr},

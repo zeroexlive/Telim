@@ -65,8 +65,8 @@ struct MenuRow {
 };
 
 // The main-menu rows (window_main_menu.cpp setupMenu order), with Telim
-// enablement for this tranche. Wallet/News rows are hidden: the wallet
-// needs the server app-config gate and News is a P3 custom track.
+// enablement for this tranche. Wallet + News are built (P3 tracks);
+// News is gated at activation on newsAvailable() in main.cpp.
 std::vector<MenuRow> mainMenuRows();
 
 // Window title: "[unread] Chat name @ account (total)" with the parts
