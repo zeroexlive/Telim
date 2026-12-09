@@ -18,6 +18,8 @@
 #include <cstring>
 #include <unordered_map>
 
+#include "ui/fluid_assets.h"
+
 namespace telim::editor {
 
 namespace {
@@ -1577,12 +1579,17 @@ const char *ratioName(CropRatio r) {
 }
 
 bool iconBtn(cui_ctx *ui, const char *icon, const char *tooltip, bool selected,
-             bool disabled) {
+             bool disabled, const char *packIcon = nullptr) {
     cui_button_opts bo{};
     bo.tooltip = tooltip;
     bo.selected = selected;
     bo.disabled = disabled;
-    return cui_icon_button_ex(ui, icon, &bo);
+    // Raster pack icon when one is mapped, otherwise exactly the CUI
+    // glyph button as before (fluid_assets::icon_button falls back to
+    // cui_icon_button_ex with `icon` when packIcon is null or the art
+    // is absent).
+    return telim::fluid_assets::icon_button(
+        ui, packIcon, icon, telim::fluid_assets::dark_theme(ui), &bo);
 }
 
 bool textBtn(cui_ctx *ui, const char *label, bool primary, bool selected,
@@ -1740,7 +1747,7 @@ void drawTransformBar(cui_ctx *ui, EditorState &st) {
 
     if (textBtn(ui, "Cancel", false, false, false)) requestCancel(ui, st);
     if (iconBtn(ui, CUI_ICON_CIRCLE_HELP, "Keyboard shortcuts (?)", false,
-                false))
+                false, "help"))
         st.legendOpen = true;
     if (textBtn(ui, st.mods.flipped ? "Flip ✓" : "Flip", false,
                 st.mods.flipped, false)) {
@@ -1785,7 +1792,7 @@ void drawTransformBar(cui_ctx *ui, EditorState &st) {
     }
     cui_spacer(ui);
     if (st.hasSaveButton) {
-        if (iconBtn(ui, CUI_ICON_SAVE, "Save (Ctrl+S)", false, false))
+        if (iconBtn(ui, CUI_ICON_SAVE, "Save (Ctrl+S)", false, false, nullptr))
             requestSave(st);
     }
     if (textBtn(ui, "Done", true, false, false)) requestDone(ui, st);
@@ -1801,22 +1808,24 @@ void drawPaintTopBar(cui_ctx *ui, EditorState &st) {
     cui_row_begin(ui, &row);
 
     if (iconBtn(ui, CUI_ICON_UNDO_2, "Undo (Ctrl+Z)", false,
-                !st.undo.canUndo())) {
+                !st.undo.canUndo(), nullptr)) {
         if (st.undo.undo(st.paintDraft)) st.previewDirty = true;
     }
     if (iconBtn(ui, CUI_ICON_REDO_2, "Redo (Ctrl+Shift+Z)", false,
-                !st.undo.canRedo())) {
+                !st.undo.canRedo(), nullptr)) {
         if (st.undo.redo(st.paintDraft)) st.previewDirty = true;
     }
     const SceneItem *sel = st.paintDraft.find(st.paintDraft.selectedId);
     if (sel) {
-        if (iconBtn(ui, CUI_ICON_COPY, "Duplicate (Ctrl+D)", false, false)) {
+        if (iconBtn(ui, CUI_ICON_COPY, "Duplicate (Ctrl+D)", false, false,
+                    "copy")) {
             st.undo.push(st.paintDraft);
             st.paintDraft.duplicate(sel->id);
             st.undo.push(st.paintDraft);
             st.previewDirty = true;
         }
-        if (iconBtn(ui, CUI_ICON_TRASH_2, "Delete (Delete)", false, false)) {
+        if (iconBtn(ui, CUI_ICON_TRASH_2, "Delete (Delete)", false, false,
+                    "delete")) {
             st.undo.push(st.paintDraft);
             st.paintDraft.remove(sel->id);
             st.undo.push(st.paintDraft);
@@ -1995,7 +2004,7 @@ void drawCaptionBar(cui_ctx *ui, EditorState &st) {
                           sizeof st.caption, &io);
     if ((ev & CUI_SUBMITTED) && st.mode == EditorMode::Transform)
         requestDone(ui, st);
-    if (iconBtn(ui, CUI_ICON_SMILE, "Emoji", false, false)) {
+    if (iconBtn(ui, CUI_ICON_SMILE, "Emoji", false, false, "emoji")) {
         size_t n = std::strlen(st.caption);
         const char *smile = "\xF0\x9F\x99\x82";  // 🙂
         if (n + 4 < sizeof st.caption) {

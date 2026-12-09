@@ -6,6 +6,7 @@
 #include <cui/cui_icons.h>
 
 #include "theme.h"
+#include "ui/fluid_assets.h"
 #include "widgets.h"
 
 namespace fluid {
@@ -61,15 +62,23 @@ bool fluid_draw_inspector(cui_ctx *ui, FluidInspectorData &data, int &tab) {
          true, CUI_FILL);
     cui_button_opts bo{};
     bo.tooltip = "Close panel";
-    if (cui_icon_button_ex(ui, CUI_ICON_X, &bo)) close = true;
+    if (telim::fluid_assets::icon_button(ui, "close", CUI_ICON_X,
+                                         telim::fluid_assets::dark_theme(ui),
+                                         &bo))
+        close = true;
     cui_box_end(ui);
     cui_separator(ui);
 
     if (!data.hasChat) {
-        cui_empty_opts eo{};
-        eo.icon = CUI_ICON_MESSAGE_SQUARE;
-        eo.description = "Select a chat to see its details here.";
-        cui_empty_state_ex(ui, "No chat selected", &eo);
+        // Pack illustration + pack title; the site's own description
+        // is kept as an override. No language accessor reaches this
+        // inspector, so the English pack strings are used.
+        // (Pack cta "Select chat" has no old action — its click does
+        // nothing here.)
+        (void)telim::fluid_assets::empty_state(
+            ui, "no-chat", telim::fluid_assets::dark_theme(ui), false,
+            CUI_ICON_MESSAGE_SQUARE, nullptr,
+            "Select a chat to see its details here.");
         return close;
     }
 
@@ -267,16 +276,29 @@ bool fluid_draw_inspector(cui_ctx *ui, FluidInspectorData &data, int &tab) {
         }
     } else {
         const char *emptyDesc = nullptr;
+        const char *emptyId = nullptr;  // null = no pack illustration
         switch (tab) {
-            case 1: emptyDesc = "No shared files in this chat."; break;
+            case 1: emptyId = "no-files";
+                    emptyDesc = "No shared files in this chat."; break;
             case 2: emptyDesc = "No shared links in this chat."; break;
             case 3: emptyDesc = "No voice messages in this chat."; break;
-            default: emptyDesc = "No shared media in this chat."; break;
+            default: emptyId = "no-media";
+                     emptyDesc = "No shared media in this chat."; break;
         }
-        cui_empty_opts eo{};
-        eo.icon = CUI_ICON_IMAGE;
-        eo.description = emptyDesc;
-        cui_empty_state_ex(ui, "Nothing here yet", &eo);
+        if (emptyId) {
+            // Pack illustration + pack title; the site's own
+            // description is kept as an override. No language
+            // accessor reaches this inspector (English pack strings).
+            (void)telim::fluid_assets::empty_state(
+                ui, emptyId, telim::fluid_assets::dark_theme(ui), false,
+                CUI_ICON_IMAGE, nullptr, emptyDesc);
+        } else {
+            // Links / voice have no pack empty-state id — keep CUI.
+            cui_empty_opts eo{};
+            eo.icon = CUI_ICON_IMAGE;
+            eo.description = emptyDesc;
+            cui_empty_state_ex(ui, "Nothing here yet", &eo);
+        }
     }
 
     cui_box_end(ui);  // col

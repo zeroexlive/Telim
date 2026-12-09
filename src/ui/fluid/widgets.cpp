@@ -7,6 +7,7 @@
 #include <cui/cui_icons.h>
 
 #include "theme.h"
+#include "ui/fluid_assets.h"
 
 namespace fluid {
 
@@ -37,8 +38,8 @@ void textCentered(cui_ctx *ui, const char *s, cui_font font, float size,
 
 }  // namespace
 
-bool fluid_rail_item(cui_ctx *ui, const char *icon, const char *label,
-                     int badge, bool active, float railW) {
+bool fluid_rail_item(cui_ctx *ui, const char *packIcon, const char *cuiFallback,
+                     const char *label, int badge, bool active, float railW) {
     bool clicked = false;
     bool showLabel = railW >= 76;
     float itemW = railW - 4;  // 72 at the 76px rail, 60 at the compact rail
@@ -70,7 +71,10 @@ bool fluid_rail_item(cui_ctx *ui, const char *icon, const char *label,
     bo.tooltip = label;
     bo.selected = active;
     if (active) bo.color = CUI_COLOR_ACCENT;
-    if (cui_icon_button_ex(ui, icon, &bo)) clicked = true;
+    if (telim::fluid_assets::icon_button(
+            ui, packIcon, cuiFallback,
+            telim::fluid_assets::dark_theme(ui), &bo))
+        clicked = true;
     if (showLabel) {
         if (badge > 0) {
             cui_box lr{};

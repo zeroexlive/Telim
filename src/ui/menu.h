@@ -70,6 +70,11 @@ enum class MenuAction {
 struct MenuItem {
     std::string label;
     const char *icon = nullptr;  // CUI_ICON_* glyph, or nullptr
+    // Fluid pack icon id (e.g. "pin"), or nullptr. When set and the pack
+    // texture exists, the menu row renders the raster icon in the icon
+    // slot; `icon` above stays the fallback (disabled rows and missing
+    // art always render the glyph). See renderMenuItems() in menu.cpp.
+    const char *packIcon = nullptr;
     bool enabled = true;
     bool destructive = false;
     const char *shortcut = nullptr;

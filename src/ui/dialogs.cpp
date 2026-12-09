@@ -12,6 +12,7 @@
 
 #include "tdlib_client.h"
 #include "ui/fluid/widgets.h"
+#include "ui/fluid_assets.h"
 #include "ui/menu.h"
 
 namespace telim::dialogs {
@@ -384,9 +385,24 @@ DialogsAction drawDialogs(cui_ctx *ui, data::Session &session,
         cui_button_opts bo{};
         bo.variant = CUI_BUTTON_GHOST;
         bo.size = CUI_SIZE_SM;
-        bo.icon = state.archiveExpanded ? CUI_ICON_CHEVRON_UP
-                                        : CUI_ICON_CHEVRON_DOWN;
-        if (cui_button_ex(ui, label, &bo))
+        bo.tooltip = state.archiveExpanded ? "Collapse archived chats"
+                                           : "Expand archived chats";
+        // Pack chevron as its own icon button: a CUI text button's
+        // icon slot takes glyph strings only (no raster slot), so the
+        // chevron and the label are two buttons; either toggles.
+        const char *chevronPack =
+            state.archiveExpanded ? "chevron-up" : "chevron-down";
+        const char *chevronGlyph = state.archiveExpanded
+                                       ? CUI_ICON_CHEVRON_UP
+                                       : CUI_ICON_CHEVRON_DOWN;
+        if (telim::fluid_assets::icon_button(ui, chevronPack, chevronGlyph,
+                                             telim::fluid_assets::dark_theme(ui),
+                                             &bo))
+            state.archiveExpanded = !state.archiveExpanded;
+        cui_button_opts lbo{};
+        lbo.variant = CUI_BUTTON_GHOST;
+        lbo.size = CUI_SIZE_SM;
+        if (cui_button_ex(ui, label, &lbo))
             state.archiveExpanded = !state.archiveExpanded;
         cui_box_end(ui);
         if (state.archiveExpanded) {
@@ -419,10 +435,20 @@ DialogsAction drawDialogs(cui_ctx *ui, data::Session &session,
         }
     }
     if (shown == 0 && archived.empty()) {
-        cui_empty_opts eo{};
-        eo.icon = CUI_ICON_MESSAGE_SQUARE;
-        eo.description = "No chats match this filter.";
-        cui_empty_state_ex(ui, "No chats here", &eo);
+        if (state.showArchiveOnly) {
+            // Archive filter with nothing archived: pack no-archive
+            // (pack title; the site's own description is kept).
+            // Any other filter has no pack illustration — keep CUI.
+            (void)telim::fluid_assets::empty_state(
+                ui, "no-archive", telim::fluid_assets::dark_theme(ui),
+                false, CUI_ICON_MESSAGE_SQUARE, nullptr,
+                "No chats match this filter.");
+        } else {
+            cui_empty_opts eo{};
+            eo.icon = CUI_ICON_MESSAGE_SQUARE;
+            eo.description = "No chats match this filter.";
+            cui_empty_state_ex(ui, "No chats here", &eo);
+        }
     }
     if (!visible.empty()) {
         cui_button_opts bo{};
@@ -549,12 +575,17 @@ int64_t drawGlobalSearchResults(cui_ctx *ui,
         return 0;
     }
     if (results.chats.empty() && results.messages.empty()) {
-        cui_empty_opts eo{};
-        eo.icon = CUI_ICON_SEARCH;
-        eo.description = results.failed
-                             ? "Search failed. The results shown stay as they are."
-                             : "No results for this query.";
-        cui_empty_state_ex(ui, "No results", &eo);
+        // Pack illustration + pack title; the site's own description
+        // is kept as an override (it has failed / no-results variants).
+        // No language accessor reaches global search (English strings).
+        // (Pack cta "Clear search" has no old action — its click does
+        // nothing here.)
+        (void)telim::fluid_assets::empty_state(
+            ui, "no-results", telim::fluid_assets::dark_theme(ui), false,
+            CUI_ICON_SEARCH, nullptr,
+            results.failed
+                ? "Search failed. The results shown stay as they are."
+                : "No results for this query.");
         return 0;
     }
     if (!results.chats.empty()) {

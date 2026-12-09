@@ -68,6 +68,7 @@
 #include "ui/fluid/state.h"
 #include "ui/fluid/theme.h"
 #include "ui/fluid/widgets.h"
+#include "ui/fluid_assets.h"
 #include "ui/history.h"
 #include "ui/info.h"
 #include "ui/info_stats.h"
@@ -89,6 +90,7 @@
 #include "ui/tray.h"
 #include "ui/wallet.h"
 #include "ui/webauthn.h"
+#include "ui/window_icon.h"
 
 namespace {
 
@@ -871,6 +873,7 @@ telim::Credentials g_creds;  // kept for auth resets (never logged)
 telim::shell::Shell g_shell;
 telim::tray::Tray g_tray;
 bool g_trayStarted = false;
+bool g_windowIconSet = false;  // _NET_WM_ICON set once from the brand mark
 bool g_windowVisible = true;
 bool g_firstFrame = true;
 bool g_welcomeDone = false;    // user pressed "Start Messaging"
@@ -2301,20 +2304,21 @@ void draw_rail(cui_ctx *ui, const FluidShell &shell) {
 
     using fluid::ChatFilter;
     struct NavItem {
-        const char *icon;
+        const char *pack;  // Fluid pack icon id (raster)
+        const char *icon;  // CUI glyph fallback
         const char *label;
         ChatFilter filter;
     };
-    // CUI has no megaphone/bot glyphs: Channels uses Radio (broadcast),
-    // Bots uses At-sign (bots are addressed via @).
+    // The pack has real channels/bot icons, so the old CUI substitutions
+    // (Radio for Channels, At-sign for Bots) are now only fallbacks.
     const NavItem items[] = {
-        { CUI_ICON_MESSAGE_SQUARE, "Chats", ChatFilter::All },
-        { CUI_ICON_USER, "Personal", ChatFilter::Personal },
-        { CUI_ICON_USERS, "Groups", ChatFilter::Groups },
-        { CUI_ICON_RADIO, "Channels", ChatFilter::Channels },
-        { CUI_ICON_AT_SIGN, "Bots", ChatFilter::Bots },
-        { CUI_ICON_BOOKMARK, "Saved", ChatFilter::Saved },
-        { CUI_ICON_ARCHIVE, "Archive", ChatFilter::Archive },
+        { "chats", CUI_ICON_MESSAGE_SQUARE, "Chats", ChatFilter::All },
+        { "personal", CUI_ICON_USER, "Personal", ChatFilter::Personal },
+        { "groups", CUI_ICON_USERS, "Groups", ChatFilter::Groups },
+        { "channels", CUI_ICON_RADIO, "Channels", ChatFilter::Channels },
+        { "bot", CUI_ICON_AT_SIGN, "Bots", ChatFilter::Bots },
+        { "saved", CUI_ICON_BOOKMARK, "Saved", ChatFilter::Saved },
+        { "archive", CUI_ICON_ARCHIVE, "Archive", ChatFilter::Archive },
     };
     for (const NavItem &item : items) {
         bool active = false;
@@ -2327,8 +2331,8 @@ void draw_rail(cui_ctx *ui, const FluidShell &shell) {
             active = g_fluid.filter == item.filter;
         }
         int badge = unreadForFilter(item.filter);
-        if (fluid::fluid_rail_item(ui, item.icon, item.label, badge, active,
-                                   shell.railW)) {
+        if (fluid::fluid_rail_item(ui, item.pack, item.icon, item.label,
+                                   badge, active, shell.railW)) {
             g_fluid.filter = item.filter;
             g_fluid.save();
         }
@@ -2365,13 +2369,19 @@ void draw_rail(cui_ctx *ui, const FluidShell &shell) {
     }
     cui_button_opts tbo{};
     tbo.tooltip = g_fluid.dark ? "Switch to light theme" : "Switch to dark theme";
-    if (cui_icon_button_ex(ui, g_fluid.dark ? CUI_ICON_SUN : CUI_ICON_MOON, &tbo)) {
+    if (telim::fluid_assets::icon_button(
+            ui, g_fluid.dark ? "sun" : "moon",
+            g_fluid.dark ? CUI_ICON_SUN : CUI_ICON_MOON,
+            telim::fluid_assets::dark_theme(ui), &tbo)) {
         g_fluid.dark = !g_fluid.dark;
         g_fluid.save();
     }
     cui_button_opts sbo{};
     sbo.tooltip = "Settings";
-    if (cui_icon_button_ex(ui, CUI_ICON_SETTINGS, &sbo)) g_fluid.settingsOpen = true;
+    if (telim::fluid_assets::icon_button(ui, "settings", CUI_ICON_SETTINGS,
+                                         telim::fluid_assets::dark_theme(ui),
+                                         &sbo))
+        g_fluid.settingsOpen = true;
     cui_box_end(ui);  // bottom
     cui_box_end(ui);  // rail
 }
@@ -2401,7 +2411,9 @@ void draw_chat_list(cui_ctx *ui, const FluidShell &shell) {
     cui_button_opts nbo{};
     nbo.variant = CUI_BUTTON_PRIMARY;
     nbo.tooltip = "New message";
-    if (cui_icon_button_ex(ui, CUI_ICON_PENCIL, &nbo)) {
+    if (telim::fluid_assets::icon_button(ui, "new-chat", CUI_ICON_PENCIL,
+                                         telim::fluid_assets::dark_theme(ui),
+                                         &nbo)) {
         g_newChatBoxState = telim::boxes::PeerListBoxState{};
         g_newChatBoxOpen = true;
     }
@@ -2494,24 +2506,42 @@ void draw_chat_list(cui_ctx *ui, const FluidShell &shell) {
 // ------------------------------------------------------------- Fluid chat view
 void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
     const fluid::FluidPalette &pal = fluid::fluid_palette(g_fluid.dark);
+    // Wallpaper (Fluid pack v2): the chat column sits in a STACK whose
+    // first child is the wallpaper image; the column itself goes
+    // transparent so the image shows through the message area. Without
+    // a wallpaper the column keeps its palette background, as before.
+    const bool hasWallpaper = !g_fluid.wallpaper.empty();
+    cui_box stack{};
+    stack.dir = CUI_STACK;
+    stack.width = CUI_FILL;
+    stack.height = CUI_FILL;
+    cui_box_begin(ui, &stack);
+    if (hasWallpaper)
+        telim::fluid_assets::wallpaper_image(
+            ui, g_fluid.wallpaper.c_str(),
+            telim::fluid_assets::dark_theme(ui));
     if (g_session.chats().empty()) {
         cui_box col{};
         col.width = CUI_FILL;
         col.height = CUI_FILL;
-        col.bg = fluid::fluid_rgb(pal.chat);
+        col.bg = hasWallpaper ? CUI_RGBA(0x00000000)
+                              : fluid::fluid_rgb(pal.chat);
         cui_column_begin(ui, &col);
-        cui_empty_opts eo{};
-        eo.icon = CUI_ICON_MESSAGE_SQUARE;
-        eo.description = "They will appear here once Telegram sends them.";
-        cui_empty_state_ex(ui, "No chats yet", &eo);
-        cui_box_end(ui);
+        telim::fluid_assets::empty_state(
+            ui, "no-chat", telim::fluid_assets::dark_theme(ui),
+            g_settingsStore.language() == "Persian (Farsi)",
+            CUI_ICON_MESSAGE_SQUARE, "No chats yet",
+            "They will appear here once Telegram sends them.");
+        cui_box_end(ui);  // col
+        cui_box_end(ui);  // stack
         return;
     }
     const telim::data::Chat &chat = g_session.chats()[g_selected];
     cui_box col{};
     col.width = CUI_FILL;
     col.height = CUI_FILL;
-    col.bg = fluid::fluid_rgb(pal.chat);
+    col.bg = hasWallpaper ? CUI_RGBA(0x00000000)
+                          : fluid::fluid_rgb(pal.chat);
     cui_column_begin(ui, &col);
 
     // Header (66px): back (single pane), avatar, name/status, actions.
@@ -2527,7 +2557,9 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
     if (shell.singlePane) {
         cui_button_opts bbo{};
         bbo.tooltip = "Back to chats";
-        if (cui_icon_button_ex(ui, CUI_ICON_CHEVRON_LEFT, &bbo))
+        if (telim::fluid_assets::icon_button(
+                ui, "chevron-left", CUI_ICON_CHEVRON_LEFT,
+                telim::fluid_assets::dark_theme(ui), &bbo))
             g_fluid.singleShowChat = false;
     }
     cui_avatar_opts ao{};
@@ -2545,7 +2577,9 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
     cui_button_opts bo{};
     bo.tooltip = "Search in this chat";
     bo.selected = g_historyState.search.active;
-    if (cui_icon_button_ex(ui, CUI_ICON_SEARCH, &bo)) {
+    if (telim::fluid_assets::icon_button(ui, "search", CUI_ICON_SEARCH,
+                                         telim::fluid_assets::dark_theme(ui),
+                                         &bo)) {
         // Toggle the in-chat search bar (completion tranche). Closing
         // clears the results + highlight; opening keeps the last query.
         g_historyState.search.active = !g_historyState.search.active;
@@ -2556,22 +2590,30 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
         }
     }
     bo.tooltip = "Voice call (P3)";
-    if (cui_icon_button_ex(ui, CUI_ICON_PHONE, &bo))
+    if (telim::fluid_assets::icon_button(ui, "phone", CUI_ICON_PHONE,
+                                         telim::fluid_assets::dark_theme(ui),
+                                         &bo))
         cui_toast_ex(ui, "Voice calls arrive in P3", nullptr);
     bo.tooltip = "Video call (P3)";
-    if (cui_icon_button_ex(ui, CUI_ICON_VIDEO, &bo))
+    if (telim::fluid_assets::icon_button(ui, "video", CUI_ICON_VIDEO,
+                                         telim::fluid_assets::dark_theme(ui),
+                                         &bo))
         cui_toast_ex(ui, "Video calls arrive in P3", nullptr);
     // P2 media: open the chat's active stories. Live mode asks TDLib
     // for the active list first (the response lands in the Session);
     // mock mode opens the seeded stories directly.
     bo.tooltip = "Stories";
-    if (cui_icon_button_ex(ui, CUI_ICON_IMAGE, &bo)) {
+    if (telim::fluid_assets::icon_button(ui, "image", CUI_ICON_IMAGE,
+                                         telim::fluid_assets::dark_theme(ui),
+                                         &bo)) {
         if (!g_mock) g_api.stories().getChatActiveStories(chat.id);
         openStoriesForChat(chat.id);
     }
     bo.tooltip = "Toggle info panel";
     bo.selected = g_fluid.inspectorOpen;
-    if (cui_icon_button_ex(ui, CUI_ICON_PANEL_LEFT, &bo)) {
+    if (telim::fluid_assets::icon_button(ui, "panel-left", CUI_ICON_PANEL_LEFT,
+                                         telim::fluid_assets::dark_theme(ui),
+                                         &bo)) {
         toggleInspector();
         if (shell.inspector == InspectorMode::Overlay) {
             if (g_fluid.inspectorOpen)
@@ -2846,6 +2888,7 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
     telim::ui::mediaviewer::drawPipPanel(ui, g_viewer, g_audio);
     telim::ui::playerbar::drawPlayerBar(ui, g_playerBar, g_audio);
     cui_box_end(ui);  // col
+    cui_box_end(ui);  // stack (wallpaper)
 }
 
 // ------------------------------------------------------- inspector (docked)
@@ -3456,6 +3499,18 @@ void draw_settings(cui_ctx *ui) {
         g_fluid.compactDensity = g_settingsStore.compactDensity();
         g_fluid.save();
     }
+    // Wallpaper (Fluid pack v2): the settings row writes the store;
+    // sync it into FluidState like dark/compactDensity above. Only the
+    // four pack ids persist (anything else means none).
+    {
+        std::string w = g_settingsStore.get("wallpaper", "");
+        if (w != "flow" && w != "orbit" && w != "doodle" && w != "mesh")
+            w.clear();
+        if (w != g_fluid.wallpaper) {
+            g_fluid.wallpaper = w;
+            g_fluid.save();
+        }
+    }
 }
 
 // Info panes (info.md): the full-pane dialogs opened from the
@@ -3972,6 +4027,17 @@ void frame(cui_ctx *ui, void *) {
                 g_trayStarted = true;
             }
         }
+#ifdef __linux__
+        // Window icon from the embedded Fluid brand mark (first frame:
+        // the native window only exists once the app is running).
+        if (!g_windowIconSet) {
+            void *win = cui_app_native_window(nullptr);
+            if (win) {
+                telim::setWindowIconFromBrand(win);
+                g_windowIconSet = true;
+            }
+        }
+#endif
         // MPRIS service (Completion B): start once. When the session
         // bus is missing it fails gracefully (disabled, one stderr
         // line) and the app carries on — see mpris.h.
@@ -4577,6 +4643,13 @@ int main(int argc, char **argv) {
         telim::walletui::openWalletDebug(g_walletState, dw);
     if (telim::newsui::newsDebugEnvSet())
         telim::newsui::applyNewsDebugTrigger(g_news, g_newsUi);
+    // Fluid pack dev override: TELIM_DEBUG_WALLPAPER=flow|orbit|doodle|
+    // mesh picks the chat-background wallpaper for this run (not saved).
+    if (const char *wp = std::getenv("TELIM_DEBUG_WALLPAPER")) {
+        std::string w = wp;
+        if (w == "flow" || w == "orbit" || w == "doodle" || w == "mesh")
+            g_fluid.wallpaper = w;
+    }
     // Completion tranche dev override (mock mode only):
     // TELIM_DEBUG_COMPLETION=search|react|schedule|mute|sendfiles|
     // share|pin|delete|gif|masks opens that new UI at startup so it

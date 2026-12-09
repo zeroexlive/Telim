@@ -9,9 +9,13 @@
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
 
+#include "media/ffmpeg_util.h"
+#include "ui/fluid_assets.h"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <queue>
@@ -64,6 +68,10 @@ struct Tray::Impl {
     Atom xembedMsg = 0;
     GC gc = nullptr;
     XFontStruct *font = nullptr;
+    // Decoded tray PNG for trayImgState (24x24 RGBA); re-decoded only
+    // when the state changes, so Expose repaints never re-decode.
+    std::string trayImgState;
+    telim::media::Image trayImg;
     bool menuOpen = false;
     int menuHover = -1;
     std::vector<std::string> menuLabels;  // parallel to menu actions
@@ -75,18 +83,113 @@ struct Tray::Impl {
     }
 
     // --- icon ---------------------------------------------------------
+    // Tray PNG icon (Fluid pack v2, embedded 24x24 PNGs).
+    //
+    // Ink: the icon window is filled Telegram blue (0x2481CC) — the
+    // light-ink art (near-white strokes) is the one that contrasts on
+    // it; dark-ink would be near-invisible on blue.
+    //
+    // State: the tray only tracks the unread count (setUnread) — there
+    // is no muted/offline input anywhere (MenuState carries window
+    // visibility, lock, notifications and accounts, but no per-chat
+    // mute or connection state), so only normal/unread are reachable
+    // here. The pack's muted/offline PNGs exist but nothing drives
+    // them; paintTrayPng takes the state string so a future setter
+    // can pass "muted"/"offline" without touching this code.
+    //
+    // XPutImage has no alpha: the PNG's transparency is composited
+    // over the blue fill here, per pixel, in the icon window's
+    // visual. Any failure (absent/undecodable PNG, wrong size,
+    // non-TrueColor visual) returns false and the caller falls back
+    // to the pre-pack letter drawing.
+    bool paintTrayPng(const char *state) {
+        if (!state || trayImgState != state) {
+            trayImgState = state ? state : "normal";
+            trayImg.clear();
+            size_t len = 0;
+            const uint8_t *png = telim::fluid_assets::tray_png(
+                trayImgState.c_str(), "light-ink", &len);
+            if (png && len > 0)
+                (void)telim::media::decodeImageBytes(png, len, trayImg);
+            if (!trayImg.valid() || trayImg.w != kIconSize ||
+                trayImg.h != kIconSize)
+                trayImg.clear();
+        }
+        if (!trayImg.valid()) return false;
+        XWindowAttributes wa{};
+        if (!XGetWindowAttributes(dpy, iconWin, &wa) || !wa.visual)
+            return false;
+        if (!wa.visual->red_mask || !wa.visual->green_mask ||
+            !wa.visual->blue_mask)
+            return false;  // not TrueColor — no mask packing to do
+        XImage *xi = XCreateImage(dpy, wa.visual, (unsigned)wa.depth,
+                                  ZPixmap, 0, nullptr, (unsigned)trayImg.w,
+                                  (unsigned)trayImg.h, 32, 0);
+        if (!xi) return false;
+        xi->data = (char *)std::malloc((size_t)xi->bytes_per_line *
+                                       (size_t)trayImg.h);
+        if (!xi->data) {
+            XDestroyImage(xi);
+            return false;
+        }
+        auto shiftOf = [](unsigned long mask) {
+            int s = 0;
+            while (mask && (mask & 1UL) == 0) { mask >>= 1; s++; }
+            return s;
+        };
+        auto bitsOf = [](unsigned long mask) {
+            int b = 0;
+            while (mask) { b += (int)(mask & 1UL); mask >>= 1; }
+            return b;
+        };
+        int rs = shiftOf(wa.visual->red_mask);
+        int gs = shiftOf(wa.visual->green_mask);
+        int bs = shiftOf(wa.visual->blue_mask);
+        int rb = bitsOf(wa.visual->red_mask);
+        int gb = bitsOf(wa.visual->green_mask);
+        int bb = bitsOf(wa.visual->blue_mask);
+        for (int y = 0; y < trayImg.h; y++) {
+            for (int x = 0; x < trayImg.w; x++) {
+                const uint8_t *px =
+                    &trayImg.rgba[((size_t)y * trayImg.w + x) * 4];
+                unsigned a = px[3];
+                // Composite over the Telegram-blue fill (0x2481CC).
+                unsigned r = (px[0] * a + 0x24 * (255 - a)) / 255;
+                unsigned g = (px[1] * a + 0x81 * (255 - a)) / 255;
+                unsigned b = (px[2] * a + 0xCC * (255 - a)) / 255;
+                unsigned long pixel = 0;
+                if (rb > 0 && rb <= 8)
+                    pixel |= ((r >> (8 - rb)) << rs) & wa.visual->red_mask;
+                if (gb > 0 && gb <= 8)
+                    pixel |= ((g >> (8 - gb)) << gs) & wa.visual->green_mask;
+                if (bb > 0 && bb <= 8)
+                    pixel |= ((b >> (8 - bb)) << bs) & wa.visual->blue_mask;
+                XPutPixel(xi, x, y, pixel);
+            }
+        }
+        XPutImage(dpy, iconWin, gc, xi, 0, 0, 0, 0, (unsigned)trayImg.w,
+                  (unsigned)trayImg.h);
+        std::free(xi->data);
+        xi->data = nullptr;
+        XDestroyImage(xi);
+        return true;
+    }
+
     void paintIcon() {
         if (!dpy || !iconWin || !gc) return;
         int n = unread.load();
-        // Telegram-blue rounded square with a white "T".
-        XSetForeground(dpy, gc, 0x2481CC);
-        XFillRectangle(dpy, iconWin, gc, 0, 0, kIconSize, kIconSize);
-        if (font) {
-            XSetForeground(dpy, gc, 0xFFFFFF);
-            XSetFont(dpy, gc, font->fid);
-            const char *t = "T";
-            int w = XTextWidth(font, t, 1);
-            XDrawString(dpy, iconWin, gc, (kIconSize - w) / 2, 17, t, 1);
+        const char *state = n > 0 ? "unread" : "normal";
+        if (!paintTrayPng(state)) {
+            // Fallback: the pre-pack letter drawing (blue + white "T").
+            XSetForeground(dpy, gc, 0x2481CC);
+            XFillRectangle(dpy, iconWin, gc, 0, 0, kIconSize, kIconSize);
+            if (font) {
+                XSetForeground(dpy, gc, 0xFFFFFF);
+                XSetFont(dpy, gc, font->fid);
+                const char *t = "T";
+                int w = XTextWidth(font, t, 1);
+                XDrawString(dpy, iconWin, gc, (kIconSize - w) / 2, 17, t, 1);
+            }
         }
         if (n > 0) {
             std::string s = n > 99 ? "99+" : std::to_string(n);
@@ -408,6 +511,18 @@ Tray::~Tray() {
 }
 
 void Tray::start(uintptr_t nativeWindow) {
+    // Warm the embedded tray-PNG byte cache on the calling thread:
+    // the first tray_png call for a key base64-decodes it into the
+    // loader's cache, and the tray thread must never pay (or race)
+    // that first decode.
+    static const char *kTrayStates[] = {"normal", "unread", "muted",
+                                        "offline"};
+    static const char *kTrayInks[] = {"dark-ink", "light-ink"};
+    for (const char *s : kTrayStates)
+        for (const char *ink : kTrayInks) {
+            size_t len = 0;
+            (void)telim::fluid_assets::tray_png(s, ink, &len);
+        }
     impl_->nativeWindow.store(nativeWindow);
     if (impl_->thread.joinable()) return;
     impl_->stop.store(false);

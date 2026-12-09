@@ -40,6 +40,7 @@ add_executable(telim src/main.cpp src/tdlib_client.cpp
                src/api/managers.cpp
                src/apiwrap/api_wrap.cpp
                src/ui/qr.cpp src/ui/kit.cpp src/ui/shell.cpp src/ui/tray.cpp
+               src/ui/window_icon.cpp
                src/ui/fluid/theme.cpp src/ui/fluid/layout.cpp
                src/ui/fluid/state.cpp src/ui/fluid/widgets.cpp
                src/ui/fluid/screens.cpp)
@@ -137,6 +138,13 @@ target_sources(telim PRIVATE
                src/news/news_requests.cpp
                src/ui/news.cpp)
 
+# Fluid Asset Pack v2: the pack's PNGs are binary and the snapshot push
+# carries text only, so a curated subset is embedded as base64 text in
+# the generated src/ui/fluid_assets_data.h (tools/generate_fluid_assets.py
+# regenerates it from the pack copy in the workspace). The loader below
+# decodes on demand and falls back to CUI glyphs when art is absent.
+target_sources(telim PRIVATE src/ui/fluid_assets.cpp)
+
 # Tests — hand-compiled before this tranche; now CTest targets so
 # `ctest` in the build dir runs them all. Each test compiles the
 # sources it needs (see the compile command in each test file's
@@ -180,20 +188,26 @@ if(BUILD_TESTING)
                    src/apiwrap/api_wrap.cpp
                    src/api/managers.cpp src/tdlib_client.cpp
                    src/ui/fluid/widgets.cpp src/ui/fluid/theme.cpp
-                   src/ui/kit.cpp src/ui/qr.cpp)
-    target_include_directories(test_dialogs_history PRIVATE src)
+                   src/ui/kit.cpp src/ui/qr.cpp
+                   src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp)
+    target_include_directories(test_dialogs_history PRIVATE src
+                               ${FFMPEG_INCLUDE_DIRS})
     target_compile_options(test_dialogs_history PRIVATE -Wall -Wextra)
-    target_link_libraries(test_dialogs_history PRIVATE cui::cui)
+    target_link_libraries(test_dialogs_history PRIVATE cui::cui
+                          ${FFMPEG_LIBRARIES})
     add_test(NAME dialogs_history COMMAND test_dialogs_history)
 
     add_executable(test_chat_helpers_boxes
                    tests/test_chat_helpers_boxes.cpp
                    src/data/model.cpp src/data/secret_chat.cpp src/tdlib_client.cpp
                    src/ui/chat_helpers.cpp src/ui/menu.cpp
-                   src/ui/boxes/peer_list_box.cpp)
-    target_include_directories(test_chat_helpers_boxes PRIVATE src)
+                   src/ui/boxes/peer_list_box.cpp
+                   src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp)
+    target_include_directories(test_chat_helpers_boxes PRIVATE src
+                               ${FFMPEG_INCLUDE_DIRS})
     target_compile_options(test_chat_helpers_boxes PRIVATE -Wall -Wextra)
-    target_link_libraries(test_chat_helpers_boxes PRIVATE cui::cui)
+    target_link_libraries(test_chat_helpers_boxes PRIVATE cui::cui
+                          ${FFMPEG_LIBRARIES})
     if(TELIM_ENABLE_TDLIB)
         target_link_libraries(test_chat_helpers_boxes PRIVATE Td::TdJson)
     endif()
@@ -219,7 +233,8 @@ if(BUILD_TESTING)
     add_test(NAME ffmpeg COMMAND test_ffmpeg)
 
     add_executable(test_editor tests/test_editor.cpp src/ui/editor.cpp
-                   src/ui/editor_timelines.cpp src/media/ffmpeg_util.cpp)
+                   src/ui/editor_timelines.cpp src/media/ffmpeg_util.cpp
+                   src/ui/fluid_assets.cpp)
     target_include_directories(test_editor PRIVATE src
                                ${FFMPEG_INCLUDE_DIRS})
     target_compile_options(test_editor PRIVATE -Wall -Wextra)
@@ -239,10 +254,13 @@ if(BUILD_TESTING)
                    src/api/managers.cpp src/apiwrap/api_wrap.cpp
                    src/tdlib_client.cpp src/ui/fluid/widgets.cpp
                    src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp
-                   src/ui/wallet.cpp src/wallet/wallet.cpp)
-    target_include_directories(test_profiles_settings PRIVATE src)
+                   src/ui/wallet.cpp src/wallet/wallet.cpp
+                   src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp)
+    target_include_directories(test_profiles_settings PRIVATE src
+                               ${FFMPEG_INCLUDE_DIRS})
     target_compile_options(test_profiles_settings PRIVATE -Wall -Wextra)
-    target_link_libraries(test_profiles_settings PRIVATE cui::cui)
+    target_link_libraries(test_profiles_settings PRIVATE cui::cui
+                          ${FFMPEG_LIBRARIES})
     if(TELIM_ENABLE_TDLIB)
         target_link_libraries(test_profiles_settings PRIVATE Td::TdJson)
     endif()
@@ -345,10 +363,13 @@ if(BUILD_TESTING)
                    src/api/managers.cpp src/apiwrap/api_wrap.cpp
                    src/tdlib_client.cpp src/ui/fluid/widgets.cpp
                    src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp
-                   src/ui/wallet.cpp src/wallet/wallet.cpp)
-    target_include_directories(test_statistics PRIVATE src)
+                   src/ui/wallet.cpp src/wallet/wallet.cpp
+                   src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp)
+    target_include_directories(test_statistics PRIVATE src
+                               ${FFMPEG_INCLUDE_DIRS})
     target_compile_options(test_statistics PRIVATE -Wall -Wextra)
-    target_link_libraries(test_statistics PRIVATE cui::cui)
+    target_link_libraries(test_statistics PRIVATE cui::cui
+                          ${FFMPEG_LIBRARIES})
     if(TELIM_ENABLE_TDLIB)
         target_link_libraries(test_statistics PRIVATE Td::TdJson)
     endif()
@@ -388,10 +409,13 @@ if(BUILD_TESTING)
                    src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
                    src/api/managers.cpp src/apiwrap/api_wrap.cpp
                    src/tdlib_client.cpp src/ui/fluid/widgets.cpp
-                   src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp)
-    target_include_directories(test_completion PRIVATE src)
+                   src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp
+                   src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp)
+    target_include_directories(test_completion PRIVATE src
+                               ${FFMPEG_INCLUDE_DIRS})
     target_compile_options(test_completion PRIVATE -Wall -Wextra)
-    target_link_libraries(test_completion PRIVATE cui::cui)
+    target_link_libraries(test_completion PRIVATE cui::cui
+                          ${FFMPEG_LIBRARIES})
     add_test(NAME completion COMMAND test_completion)
 
     add_executable(test_completion_b tests/test_completion_b.cpp
@@ -420,11 +444,25 @@ if(BUILD_TESTING)
                    src/ui/editor.cpp src/ui/editor_timelines.cpp
                    src/ui/live_stream.cpp src/media/ocr.cpp
                    src/media/demo_media.cpp src/media/streaming.cpp
-                   src/media/audio.cpp src/media/ffmpeg_util.cpp)
+                   src/media/audio.cpp src/media/ffmpeg_util.cpp
+                   src/ui/fluid_assets.cpp)
     target_include_directories(test_completion_c PRIVATE src
                                ${FFMPEG_INCLUDE_DIRS} ${PULSE_INCLUDE_DIRS})
     target_compile_options(test_completion_c PRIVATE -Wall -Wextra)
     target_link_libraries(test_completion_c PRIVATE cui::cui
                           ${FFMPEG_LIBRARIES} ${PULSE_LIBRARIES})
     add_test(NAME completion_c COMMAND test_completion_c)
+
+    # Fluid Asset Pack v2: embedded-table catalogue, base64/PNG validity
+    # of every entry (FFmpeg decode + dimensions), file-type mapping,
+    # empty-state strings, brand/tray bytes, wallpaper ids. No display
+    # needed — texture creation is verified by headless screenshots.
+    add_executable(test_fluid_assets tests/test_fluid_assets.cpp
+                   src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp)
+    target_include_directories(test_fluid_assets PRIVATE src
+                               ${FFMPEG_INCLUDE_DIRS})
+    target_compile_options(test_fluid_assets PRIVATE -Wall -Wextra)
+    target_link_libraries(test_fluid_assets PRIVATE cui::cui
+                          ${FFMPEG_LIBRARIES})
+    add_test(NAME fluid_assets COMMAND test_fluid_assets)
 endif()

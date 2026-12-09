@@ -15,8 +15,10 @@ namespace fluid {
 // by side without truncating ("Personal", "Channels").
 // 76px the item shows icon + label + badge; on the compact rail (<76px)
 // it is icon-only (the tooltip carries the label). Returns true when clicked.
-bool fluid_rail_item(cui_ctx *ui, const char *icon, const char *label,
-                     int badge, bool active, float railW);
+// `packIcon` is the Fluid pack id (raster icon); `cuiFallback` is the CUI
+// glyph drawn when the pack art is unavailable.
+bool fluid_rail_item(cui_ctx *ui, const char *packIcon, const char *cuiFallback,
+                     const char *label, int badge, bool active, float railW);
 
 // Tab bar (All / Unread / Groups / Channels, 28-32 high). Returns the
 // clicked tab index, or -1 when nothing was clicked.

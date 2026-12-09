@@ -72,6 +72,15 @@ void FluidState::load() {
                 if (std::strcmp(v, fluid_filter_name(c)) == 0) filter = c;
             }
         }
+        else if (std::strcmp(line, "wallpaper") == 0) {
+            // Only the four Fluid pack ids persist; anything else
+            // (including a stale/unknown value) means "none".
+            if (std::strcmp(v, "flow") == 0 || std::strcmp(v, "orbit") == 0 ||
+                std::strcmp(v, "doodle") == 0 || std::strcmp(v, "mesh") == 0)
+                wallpaper = v;
+            else
+                wallpaper.clear();
+        }
     }
     std::fclose(f);
     if (inspectorTab < 0 || inspectorTab > 3) inspectorTab = 0;
@@ -96,6 +105,7 @@ void FluidState::save() const {
     std::fprintf(f, "list_ratio=%.3f\n", listRatio);
     std::fprintf(f, "chat_ratio=%.3f\n", chatRatio);
     std::fprintf(f, "filter=%s\n", fluid_filter_name(filter));
+    std::fprintf(f, "wallpaper=%s\n", wallpaper.c_str());
     std::fclose(f);
 }
 

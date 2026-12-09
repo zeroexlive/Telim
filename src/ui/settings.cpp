@@ -124,6 +124,8 @@ std::vector<SettingsEntry> buildSettingsIndex() {
          "Settings › Interface scale"},
         {"main/language", "Language", "locale translation", "main",
          "Settings › Language"},
+        {"main/wallpaper", "Wallpaper", "chat background image flow orbit doodle mesh",
+         "main", "Settings › Wallpaper"},
         {"main/premium", "Telegram Premium", "subscription features",
          "main", "Settings › Telegram Premium"},
         {"main/stars", "Stars balance", "credits TON wallet", "main",
@@ -519,6 +521,24 @@ void drawMain(cui_ctx *ui, SettingsUiState &st, Session &session,
     if (cui_select_ex(ui, "main-language", kLanguages, 10, &langIdx,
                       nullptr))
         store.setLanguage(kLanguages[langIdx]);
+    // Wallpaper (Fluid pack v2): the chat-background image. The choice
+    // lives in the settings store under "wallpaper" ("" = none) and is
+    // synced into FluidState::wallpaper by the settings host (main.cpp
+    // draw_settings, like dark/compactDensity); main.cpp also does the
+    // actual chat-column drawing. Settings has no FluidState handle,
+    // so the store is the row's backend by design.
+    static const char *const kWallpaperItems[] = {"None", "Flow", "Orbit",
+                                                  "Doodle", "Mesh"};
+    static const char *const kWallpaperValues[] = {"", "flow", "orbit",
+                                                   "doodle", "mesh"};
+    int wallpaperIdx = 0;
+    std::string curWallpaper = store.get("wallpaper", "");
+    for (int i = 0; i < 5; i++)
+        if (curWallpaper == kWallpaperValues[i]) wallpaperIdx = i;
+    if (cui_select_ex(ui, "main-wallpaper", kWallpaperItems, 5,
+                      &wallpaperIdx, nullptr))
+        store.set("wallpaper", kWallpaperValues[wallpaperIdx]);
+    note(ui, "Wallpaper — chat background image.");
     bool dark = store.dark();
     if (toggleRow(ui, "Dark theme", &dark, "Use the dark colour scheme", hl,
                   "chat/themes"))

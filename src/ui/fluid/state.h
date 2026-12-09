@@ -33,6 +33,11 @@ struct FluidState {
     bool dark = false;
     bool reducedMotion = false;
     bool compactDensity = false;  // compact rows (56px) vs comfortable (68px)
+    // Chat-background wallpaper id: "" = none (default — the current
+    // look is unchanged), else "flow" | "orbit" | "doodle" | "mesh"
+    // (Fluid pack v2 ids). The chat column itself is painted by the
+    // caller (main.cpp); this field is only the persisted choice.
+    std::string wallpaper;
     ChatFilter filter = ChatFilter::All;
     bool inspectorOpen = true;
     int inspectorTab = 0;  // 0 Media, 1 Files, 2 Links, 3 Voice

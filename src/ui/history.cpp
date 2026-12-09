@@ -15,6 +15,7 @@
 #include "tdlib_client.h"
 #include "ui/chat_helpers.h"
 #include "ui/completion.h"
+#include "ui/fluid_assets.h"
 #include "ui/inline_bots.h"
 #include "ui/kit.h"
 #include "ui/menu.h"
@@ -193,8 +194,23 @@ void drawMediaAttachment(cui_ctx *ui, const data::Message &m,
         row.gap = 8;
         row.align = CUI_ALIGN_CENTER;
         cui_row_begin(ui, &row);
-        text(ui, "📄", CUI_FONT_BODY, 14, CUI_COLOR_TEXT_SECONDARY, true,
-             CUI_FIT);
+        // File-type icon from the Fluid pack, by the file's
+        // extension; "📄" stays as the fallback when the texture is
+        // unavailable (unknown extensions get the pack "unknown" icon).
+        std::string ext;
+        size_t dot = md.fileName.rfind('.');
+        if (dot != std::string::npos) ext = md.fileName.substr(dot + 1);
+        cui_texture ft = telim::fluid_assets::filetype_texture(
+            ui, ext.c_str(), telim::fluid_assets::dark_theme(ui));
+        if (ft) {
+            cui_image_opts io{};
+            io.width = CUI_PX(20);
+            io.height = CUI_PX(20);
+            cui_image_ex(ui, ft, &io);
+        } else {
+            text(ui, "📄", CUI_FONT_BODY, 14, CUI_COLOR_TEXT_SECONDARY, true,
+                 CUI_FIT);
+        }
         std::string name = md.fileName.empty() ? "Document" : md.fileName;
         text(ui, name.c_str(), CUI_FONT_BODY, 12, CUI_COLOR_FOREGROUND,
              true, CUI_FILL);
@@ -423,10 +439,15 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
     HistoryAction action;
     data::Chat *chat = session.chat(chatId);
     if (!chat) {
-        cui_empty_opts eo{};
-        eo.icon = CUI_ICON_MESSAGE_SQUARE;
-        eo.description = "Pick a chat to see its messages.";
-        cui_empty_state_ex(ui, "No chat selected", &eo);
+        // Pack illustration + pack title; the site's own description
+        // is kept as an override. No language accessor reaches the
+        // history view, so the English pack strings are used.
+        // (Pack cta "Select chat" has no old action — its click does
+        // nothing here.)
+        (void)telim::fluid_assets::empty_state(
+            ui, "no-chat", telim::fluid_assets::dark_theme(ui), false,
+            CUI_ICON_MESSAGE_SQUARE, nullptr,
+            "Pick a chat to see its messages.");
         return action;
     }
 
@@ -493,7 +514,9 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
                                    state.pinnedMessageId);
         cui_button_opts xbo{};
         xbo.tooltip = "Hide pinned message";
-        if (cui_icon_button_ex(ui, CUI_ICON_X, &xbo))
+        if (telim::fluid_assets::icon_button(ui, "close", CUI_ICON_X,
+                                             telim::fluid_assets::dark_theme(ui),
+                                             &xbo))
             state.pinnedBarDismissed = true;
         cui_box_end(ui);
     }
@@ -826,7 +849,10 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
              CUI_COLOR_TEXT_SECONDARY, true, CUI_FILL);
         cui_button_opts xbo{};
         xbo.tooltip = "Cancel reply";
-        if (cui_icon_button_ex(ui, CUI_ICON_X, &xbo)) state.replyToId = 0;
+        if (telim::fluid_assets::icon_button(ui, "close", CUI_ICON_X,
+                                             telim::fluid_assets::dark_theme(ui),
+                                             &xbo))
+            state.replyToId = 0;
         cui_box_end(ui);
     }
 
@@ -844,7 +870,9 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
              CUI_COLOR_ACCENT, true, CUI_FILL);
         cui_button_opts xbo{};
         xbo.tooltip = "Cancel edit";
-        if (cui_icon_button_ex(ui, CUI_ICON_X, &xbo)) {
+        if (telim::fluid_assets::icon_button(ui, "close", CUI_ICON_X,
+                                             telim::fluid_assets::dark_theme(ui),
+                                             &xbo)) {
             // Restore the composer's pre-edit draft (the edit text was
             // parked in the buffer only — the Session Local draft was
             // never clobbered while editing).
@@ -925,13 +953,20 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
     cui_row_begin(ui, &crow);
     cui_button_opts abo{};
     abo.tooltip = "Attach files";
-    // Attach button ("+" — the CUI font has no paperclip glyph; the
-    // 📎 codepoint renders blank, as do colour emoji in this font).
-    if (cui_button_ex(ui, "+", &abo)) action.attachRequested = true;
+    // Attach button — pack paperclip; "+" stays as the CUI fallback
+    // (the CUI font has no paperclip glyph; 📎 renders blank).
+    if (telim::fluid_assets::icon_button(ui, "attach", "+",
+                                         telim::fluid_assets::dark_theme(ui),
+                                         &abo))
+        action.attachRequested = true;
     cui_button_opts ebo{};
     ebo.tooltip = "Emoji and stickers";
     ebo.selected = state.pickerOpen;
-    if (cui_button_ex(ui, "😀", &ebo)) state.pickerOpen = !state.pickerOpen;
+    // Pack emoji icon; "😀" stays as the CUI fallback.
+    if (telim::fluid_assets::icon_button(ui, "emoji", "😀",
+                                         telim::fluid_assets::dark_theme(ui),
+                                         &ebo))
+        state.pickerOpen = !state.pickerOpen;
     std::string composerBefore = state.draftBuf;
     cui_input_opts tio{};
     tio.placeholder = state.editingMessageId != 0 ? "Edit message"
@@ -958,6 +993,10 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
     sbo.variant = CUI_BUTTON_PRIMARY;
     sbo.tooltip = "Send (Enter)";
     sbo.disabled = state.draftBuf[0] == '\0';
+    // Text "Send" stays: the composer send is a word label, not an
+    // icon slot, so the pack send icon is not wired here (no label
+    // changes in this tranche). If the design wants an icon send
+    // button, that is a separate UI decision.
     if (cui_button_ex(ui, "Send", &sbo)) submit = true;
     // Send-options menu (menu/menu_send.cpp FillSendMenu rows 1-3):
     // silent send, schedule, send when online. The choice is returned
