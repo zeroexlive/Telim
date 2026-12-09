@@ -149,6 +149,27 @@ struct Message {
     enum class Status { Sending, Sent, Read, Failed } status = Status::Sent;
     std::string failError;  // set when status == Failed
     int64_t replyToId = 0;
+    // Raw JSON of the TDLib `reply_markup` object (td_api.tl:3970), or
+    // empty when the message has none. Stored raw (not parsed) so the
+    // chat_helpers bot-keyboard renderer can read both inline keyboards
+    // (replyMarkupInlineKeyboard) and custom keyboards
+    // (replyMarkupShowKeyboard) without a second fetch. The JSON is the
+    // TDLib object as received (with "@type"); use
+    // chathelpers::parseReplyMarkup() to read it.
+    std::string replyMarkupJson;
+    // Forwarded-from display name ("" when not forwarded), edit flag,
+    // and reactions — parsed from the TDLib `message` object
+    // (forward_info.origin, edit_date, interaction_info.reactions;
+    // td_api.tl:3740, 3762, 3777). Emoji reactions only: custom-emoji
+    // and paid reactions have no renderable glyph in this tranche.
+    std::string forwardedFrom;
+    bool edited = false;
+    struct Reaction {
+        std::string emoji;
+        int count = 0;
+        bool mine = false;
+    };
+    std::vector<Reaction> reactions;
 };
 
 struct Chat {
@@ -316,6 +337,13 @@ public:
 
     // --- peers ---------------------------------------------------------
     const Peer *peer(int64_t id) const;
+    // All known peers (copy, in id order) — the PeerListBox controller
+    // and the composer autocomplete enumerate them; the map itself
+    // stays private.
+    std::vector<Peer> peers() const;
+    // All tracked sticker-set ids — the emoji/sticker picker enumerates
+    // them; the map itself stays private.
+    std::vector<int64_t> stickerSetIds() const;
     void applyUser(const Json &user);  // TDLib `user` object
     void applyUserStatus(int64_t userId, const Json &status);  // updateUserStatus
     void applyPeerFromChat(const Json &chat);  // peer fields of a `chat`

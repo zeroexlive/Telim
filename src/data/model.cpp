@@ -81,6 +81,12 @@ void EventBus::publish(const Event &event) {
 
 // ---------------------------------------------------------------- folders
 bool ChatFolder::contains(int64_t chatId) const {
+    // Excluded wins over included/pinned: a chat on the excluded list
+    // is never in the folder (fixed 9 Dec 2026 — the old version only
+    // checked inclusion, so chatMatchesFolder had to check exclusions
+    // separately; it still does, harmlessly).
+    for (int64_t id : excludedChatIds)
+        if (id == chatId) return false;
     for (int64_t id : includedChatIds)
         if (id == chatId) return true;
     for (int64_t id : pinnedChatIds)
@@ -145,6 +151,20 @@ Session::Session() { limits_.options = &options_; }
 const Peer *Session::peer(int64_t id) const {
     auto it = peers_.find(id);
     return it == peers_.end() ? nullptr : &it->second;
+}
+
+std::vector<Peer> Session::peers() const {
+    std::vector<Peer> out;
+    out.reserve(peers_.size());
+    for (const auto &kv : peers_) out.push_back(kv.second);
+    return out;
+}
+
+std::vector<int64_t> Session::stickerSetIds() const {
+    std::vector<int64_t> out;
+    out.reserve(stickerSets_.size());
+    for (const auto &kv : stickerSets_) out.push_back(kv.first);
+    return out;
 }
 
 void Session::applyUser(const Json &user) {
@@ -507,7 +527,11 @@ Message Session::messageFromTl(const Json &m) {
     out.id = fieldInt(m, "id");
     out.chatId = fieldInt(m, "chat_id");
     out.mine = fieldBool(m, "is_outgoing");
-    const Json *sender = m.find("message_sender_id");
+    // NOTE (fixed 9 Dec 2026, core-messaging tranche): the TDLib
+    // `message` field is `sender_id` (td_api.tl:3970), not
+    // `message_sender_id` — that name belongs to the `chat` object
+    // (td_api.tl:4396). The old name left Message::senderId always 0.
+    const Json *sender = m.find("sender_id");
     if (sender && sender->isObject()) {
         if (sender->tdType() == "messageSenderUser")
             out.senderId = fieldInt(*sender, "user_id");
@@ -522,6 +546,62 @@ Message Session::messageFromTl(const Json &m) {
     if (reply && reply->isObject() &&
         reply->tdType() == "messageReplyToMessage")
         out.replyToId = fieldInt(*reply, "message_id");
+    // Bot reply markup: keep the raw object (inline keyboard or custom
+    // keyboard); empty when absent or null. Stored as JSON text so the
+    // UI layer can parse it without another TDLib round trip.
+    const Json *markup = m.find("reply_markup");
+    if (markup && !markup->isNull()) out.replyMarkupJson = markup->dump();
+    // Forwarded-from name (td_api.tl:3740 messageForwardInfo; origins
+    // at 3670-3684): resolve the origin peer's display name where the
+    // Session knows it, else the author signature / hidden-user name.
+    const Json *fwd = m.find("forward_info");
+    if (fwd && fwd->isObject()) {
+        const Json *origin = fwd->find("origin");
+        if (origin && origin->isObject()) {
+            std::string t = origin->tdType();
+            if (t == "messageOriginUser") {
+                int64_t uid = fieldInt(*origin, "sender_user_id");
+                const Peer *p = peer(uid);
+                out.forwardedFrom = (p && !p->name.empty()) ? p->name : "";
+            } else if (t == "messageOriginHiddenUser") {
+                out.forwardedFrom = fieldStr(*origin, "sender_name");
+            } else if (t == "messageOriginChat") {
+                std::string sig = fieldStr(*origin, "author_signature");
+                const Peer *p = peer(fieldInt(*origin, "sender_chat_id"));
+                out.forwardedFrom =
+                    !sig.empty() ? sig : (p ? p->name : "");
+            } else if (t == "messageOriginChannel") {
+                std::string sig = fieldStr(*origin, "author_signature");
+                const Peer *p = peer(fieldInt(*origin, "chat_id"));
+                out.forwardedFrom =
+                    !sig.empty() ? sig : (p ? p->name : "");
+            }
+        }
+    }
+    out.edited = fieldInt(m, "edit_date") != 0;
+    // Reactions (td_api.tl:3762 messageReaction, 3777
+    // messageInteractionInfo): emoji type only — custom-emoji and paid
+    // reactions have no renderable glyph in this tranche.
+    const Json *inter = m.find("interaction_info");
+    if (inter && inter->isObject()) {
+        const Json *reacts = inter->find("reactions");
+        if (reacts && reacts->isObject()) {
+            const Json *arr = reacts->find("reactions");
+            if (arr && arr->isArray()) {
+                for (const Json &r : arr->arr) {
+                    const Json *type = r.find("type");
+                    if (!type || !type->isObject() ||
+                        type->tdType() != "reactionTypeEmoji")
+                        continue;
+                    Message::Reaction mr;
+                    mr.emoji = fieldStr(*type, "emoji");
+                    mr.count = (int)fieldInt(r, "total_count");
+                    mr.mine = fieldBool(r, "is_chosen");
+                    if (!mr.emoji.empty()) out.reactions.push_back(mr);
+                }
+            }
+        }
+    }
     if (out.mine) {
         const Chat *c = chat(out.chatId);
         int64_t lastRead = c ? c->lastReadOutbox : 0;

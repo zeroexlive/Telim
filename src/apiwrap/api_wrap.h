@@ -161,6 +161,12 @@ public:
     int64_t toggleChatIsPinned(int64_t chatId, bool isPinned);
     int64_t setPinnedChats(const std::vector<int64_t> &chatIds);
 
+    // Mute a chat for `muteForSeconds` (0 = unmute, -1 = forever,
+    // mapped to INT32_MAX). Uses setChatNotificationSettings
+    // (td_api.tl:15225); there is no separate mute call. All other
+    // settings stay at their defaults.
+    int64_t setChatMute(int64_t chatId, int64_t muteForSeconds);
+
     // --- peers ----------------------------------------------------------
     int64_t requestFullInfo(int64_t chatId);  // getChat (+ full info)
     int64_t requestSupergroupFullInfo(int64_t supergroupId);

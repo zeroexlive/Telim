@@ -8,6 +8,60 @@ It is developed from the empty
 (v7.5.1) only as a *behaviour reference* — no tdesktop code is copied into
 Telim (tdesktop is GPLv3; Telim is written fresh).
 
+## Status: Core Messaging — dialogs, history, chat helpers, PeerListBox
+
+Built 2026-12-09 on top of login+shell (local only, not pushed):
+
+- **Dialogs** (`dialogs/` note): real chat list over the foundation
+  Session — 62px rows (56px compact), PINNED/RECENT sections, folder
+  tabs (All/Unread/Groups/Channels), archive band (expands inline;
+  the archive *action* is an explicit TODO — TDLib 1.8.71 has no
+  archive function), unread badges (grey when muted, `@N` mention
+  marker), typing indicators, list search plus global search
+  (`searchChats` + `searchMessages` with CHATS / MESSAGES results).
+  Chat-row context menu (Mute — live via `setChatNotificationSettings`,
+  Mark as read, Pin, Archive disabled, not fake).
+- **History** (`history/` note): message list with date dividers and
+  sender grouping, reply quotes, forwarded headers, "(edited)" marks,
+  reaction display, per-message context menu (Reply, Forward, Copy
+  text, Delete, React, Edit on own messages), composer with emoji
+  button and autocomplete (mentions, emoji shortcodes), reply-to bar
+  parked per-chat in the draft, edit bar, pinned-message bar wired
+  from `getChatPinnedMessage` (honest empty state where no data), inline
+  keyboards and custom reply keyboards above the composer, Failed +
+  Retry. Mock dev override `TELIM_DEBUG_PINNED=1` seeds the pinned bar
+  for screenshots.
+- **Chat helpers + menus** (`chat_helpers/` + `menu/` notes): emoji /
+  sticker picker entry, autocomplete, bot-keyboard rendering, compose
+  helpers, context-menu builders shared by dialogs and history.
+  `Session::messageFromTl` now reads `sender_id` (the TDLib field —
+  the old `message_sender_id` read left every senderId 0) and parses
+  forward origin, edit date and reactions; `Session` gained `peers()`
+  and `stickerSetIds()` enumeration accessors.
+- **PeerListBox** (`boxes/` note, the shared picker): reusable CUI
+  dialog over the foundation model — search, CONTACTS / GROUPS
+  sections, single- and multi-select — used for the new-chat flow
+  (pencil button) and for forwarding (message menu → Forward →
+  pick a chat → the copy lands with a "Forwarded from …" header).
+- **Tests wired into CMake:** `ctest` now runs all six suites
+  (`test_foundation`, `test_fluid`, `test_qr`, `test_login_shell`,
+  `test_dialogs_history` — 107 checks, `test_chat_helpers_boxes` —
+  128 checks), closing the hand-compiled-only gap.
+- Verified headless in `--mock` mode: dialogs list, history with
+  replies/edited/forwarded/pinned bar, forward end-to-end, reply
+  parked per-chat, PeerListBox new-chat and forward flows, QR login
+  screen still renders (`telim-core-*.png`). Live-chat verification
+  is still blocked by the sandbox egress gateway (see below), not by
+  Telim.
+
+**Deferred (not dropped):** other `boxes/` beyond PeerListBox
+(send-files/share editors — need the media pipeline; GIFs picker tab —
+needs inline-bot results; masks picker tab — needs mask sticker sets);
+in-chat search; jump-to-message from global search / pinned bar
+(needs scroll-to-message, P2); multi-line composer (`kit::field` is
+single-line); schedule-date and custom-mute-duration pickers (markers
+only — never a fake send); reactions sending (display only for now).
+
 ## Status: Fluid — Telegram Fluid redesign (on top of P1)
 
 P1 (TDLib wiring, real login) is done. The Fluid phase applies the
@@ -266,14 +320,16 @@ mandatory, not optional.
   the user's credentials; live login end-to-end still needs the user's
   phone number + code. In-chat search and photo display are still open
   in P1.
-- **P2 — Everyday features:** replies, forwards, edit/delete, reactions,
-  stickers/emoji/GIFs, voice notes, media viewer, downloads, folders,
-  archive, contacts, notifications, settings, drafts, scheduled messages,
+- **P2 — Everyday features:** replies, forwards, edit/delete and the
+  dialogs/history core are done (2026-12-09, core messaging tranche);
+  still open in P2: reactions sending, stickers/emoji/GIFs, voice notes,
+  media viewer, downloads, folders, archive action (no TDLib function in
+  1.8.71), contacts, notifications, settings, scheduled messages,
   polls, bots/inline, saved messages, secret chats.
 - **Fluid — Telegram Fluid redesign (done 2026-12-08, on top of P1):**
   4-column layout, Fluid themes, rail + tabs + PINNED/RECENT, inspector,
   per-chat drafts, working appearance settings. Verified headless at
-  1440×900 light/dark and 1024×768; stories row, pinned strip, inspector
+  1440×900 light/dark and 1024×768; stories row, inspector
   members/media content and full Settings screens remain open (see above).
 - **P3 — Advanced & completion (mandatory):** voice/video calls, stories,
   channels admin + statistics, payments, Telegram Stars/gifts, wallet

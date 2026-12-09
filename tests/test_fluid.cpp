@@ -56,7 +56,8 @@ int main() {
     const char *oldHome = std::getenv("HOME");
     std::string tmpHome = "/tmp/test_fluid_home";
     std::string cmd = "rm -rf " + tmpHome + " && mkdir -p " + tmpHome;
-    std::system(cmd.c_str());
+    int sysRc = std::system(cmd.c_str());
+    (void)sysRc;  // setup only; a failure surfaces as a CHECK below
     setenv("HOME", tmpHome.c_str(), 1);
     FluidState st;
     st.dark = true;
@@ -76,7 +77,8 @@ int main() {
     CHECK(st2.chatRatio > 0.80f && st2.chatRatio < 0.82f);
     CHECK(st2.filter == ChatFilter::Bots);
     // Defaults when the file is missing.
-    std::system(("rm -rf " + tmpHome).c_str());
+    sysRc = std::system(("rm -rf " + tmpHome).c_str());
+    (void)sysRc;
     FluidState st3;
     st3.load();
     CHECK(!st3.dark && !st3.compactDensity && st3.inspectorOpen &&

@@ -232,6 +232,41 @@ int64_t ApiWrap::toggleChatIsPinned(int64_t chatId, bool isPinned) {
     return td_.send(req);
 }
 
+int64_t ApiWrap::setChatMute(int64_t chatId, int64_t muteForSeconds) {
+    // "Forever" has no TDLib constant; clients use the largest int32.
+    int32_t muteFor = 0;
+    if (muteForSeconds < 0)
+        muteFor = INT32_MAX;
+    else if (muteForSeconds > INT32_MAX)
+        muteFor = INT32_MAX;
+    else
+        muteFor = (int32_t)muteForSeconds;
+    Json settings = obj("chatNotificationSettings");
+    settings.set("use_default_mute_for", Json::makeBool(false));
+    settings.set("mute_for", Json::makeInt(muteFor));
+    settings.set("use_default_sound", Json::makeBool(true));
+    settings.set("sound_id", Json::makeInt(0));
+    settings.set("use_default_show_preview", Json::makeBool(true));
+    settings.set("show_preview", Json::makeBool(true));
+    settings.set("use_default_mute_stories", Json::makeBool(true));
+    settings.set("mute_stories", Json::makeBool(false));
+    settings.set("use_default_story_sound", Json::makeBool(true));
+    settings.set("story_sound_id", Json::makeInt(0));
+    settings.set("use_default_show_story_poster", Json::makeBool(true));
+    settings.set("show_story_poster", Json::makeBool(true));
+    settings.set("use_default_disable_pinned_message_notifications",
+                 Json::makeBool(true));
+    settings.set("disable_pinned_message_notifications",
+                 Json::makeBool(false));
+    settings.set("use_default_disable_mention_notifications",
+                 Json::makeBool(true));
+    settings.set("disable_mention_notifications", Json::makeBool(false));
+    Json req = obj("setChatNotificationSettings");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("notification_settings", std::move(settings));
+    return td_.send(req);
+}
+
 int64_t ApiWrap::setPinnedChats(const std::vector<int64_t> &chatIds) {
     Json list = obj("chatListMain");
     Json ids = Json::makeArr();

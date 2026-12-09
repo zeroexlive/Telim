@@ -57,3 +57,70 @@ if(TELIM_ENABLE_TDLIB)
     target_compile_definitions(telim PRIVATE TELIM_ENABLE_TDLIB)
 endif()
 cui_app_target(telim)
+
+# Core-messaging sources (dialogs/history/chat_helpers/menu/PeerListBox).
+target_sources(telim PRIVATE
+               src/ui/dialogs.cpp
+               src/ui/history.cpp
+               src/ui/chat_helpers.cpp
+               src/ui/menu.cpp
+               src/ui/boxes/peer_list_box.cpp)
+
+# Tests — hand-compiled before this tranche; now CTest targets so
+# `ctest` in the build dir runs them all. Each test compiles the
+# sources it needs (see the compile command in each test file's
+# header); none of them needs a display.
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(test_foundation tests/test_foundation.cpp
+                   src/data/model.cpp src/api/managers.cpp
+                   src/apiwrap/api_wrap.cpp src/tdlib_client.cpp)
+    target_include_directories(test_foundation PRIVATE src)
+    target_compile_options(test_foundation PRIVATE -Wall -Wextra)
+    add_test(NAME foundation COMMAND test_foundation)
+
+    add_executable(test_fluid tests/test_fluid.cpp
+                   src/ui/fluid/layout.cpp src/ui/fluid/state.cpp)
+    target_include_directories(test_fluid PRIVATE src)
+    target_compile_options(test_fluid PRIVATE -Wall -Wextra)
+    add_test(NAME fluid COMMAND test_fluid)
+
+    add_executable(test_qr tests/test_qr.cpp src/ui/qr.cpp)
+    target_include_directories(test_qr PRIVATE src)
+    target_compile_options(test_qr PRIVATE -Wall -Wextra)
+    add_test(NAME qr COMMAND test_qr)
+
+    add_executable(test_login_shell tests/test_login_shell.cpp
+                   src/ui/shell.cpp src/tdlib_client.cpp)
+    target_include_directories(test_login_shell PRIVATE src)
+    target_compile_options(test_login_shell PRIVATE -Wall -Wextra)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_login_shell PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME login_shell COMMAND test_login_shell)
+
+    add_executable(test_dialogs_history tests/test_dialogs_history.cpp
+                   src/ui/dialogs.cpp src/ui/history.cpp
+                   src/ui/menu.cpp src/ui/chat_helpers.cpp
+                   src/data/model.cpp src/apiwrap/api_wrap.cpp
+                   src/api/managers.cpp src/tdlib_client.cpp
+                   src/ui/fluid/widgets.cpp src/ui/fluid/theme.cpp
+                   src/ui/kit.cpp src/ui/qr.cpp)
+    target_include_directories(test_dialogs_history PRIVATE src)
+    target_compile_options(test_dialogs_history PRIVATE -Wall -Wextra)
+    target_link_libraries(test_dialogs_history PRIVATE cui::cui)
+    add_test(NAME dialogs_history COMMAND test_dialogs_history)
+
+    add_executable(test_chat_helpers_boxes
+                   tests/test_chat_helpers_boxes.cpp
+                   src/data/model.cpp src/tdlib_client.cpp
+                   src/ui/chat_helpers.cpp src/ui/menu.cpp
+                   src/ui/boxes/peer_list_box.cpp)
+    target_include_directories(test_chat_helpers_boxes PRIVATE src)
+    target_compile_options(test_chat_helpers_boxes PRIVATE -Wall -Wextra)
+    target_link_libraries(test_chat_helpers_boxes PRIVATE cui::cui)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_chat_helpers_boxes PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME chat_helpers_boxes COMMAND test_chat_helpers_boxes)
+endif()
