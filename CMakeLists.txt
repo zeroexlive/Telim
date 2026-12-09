@@ -95,6 +95,20 @@ target_sources(telim PRIVATE
                src/ui/info.cpp
                src/ui/info_stats.cpp)
 
+# Features tranche (calls, inline bots, tgw, Passport, payments, IV,
+# export, statistics, WebAuthn). The statistics screens extend the
+# info/ statistics pane (src/ui/info_stats.cpp) rather than duplicating
+# it.
+target_sources(telim PRIVATE
+               src/ui/calls.cpp
+               src/ui/webauthn.cpp
+               src/ui/inline_bots.cpp
+               src/ui/tgw.cpp
+               src/ui/passport.cpp
+               src/ui/payments.cpp
+               src/ui/iv.cpp
+               src/ui/export.cpp)
+
 # Tests — hand-compiled before this tranche; now CTest targets so
 # `ctest` in the build dir runs them all. Each test compiles the
 # sources it needs (see the compile command in each test file's
@@ -199,4 +213,108 @@ if(BUILD_TESTING)
         target_link_libraries(test_profiles_settings PRIVATE Td::TdJson)
     endif()
     add_test(NAME profiles_settings COMMAND test_profiles_settings)
+
+    # Features tranche: call state machine, passkey ceremony, inline
+    # results, tgw bridge, Passport/Payment forms, IV page model, export
+    # formatting, statistics aggregation. No display needed.
+    add_executable(test_calls tests/test_calls.cpp
+                   src/ui/calls.cpp src/data/model.cpp src/tdlib_client.cpp)
+    target_include_directories(test_calls PRIVATE src)
+    target_compile_options(test_calls PRIVATE -Wall -Wextra)
+    target_link_libraries(test_calls PRIVATE cui::cui)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_calls PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME calls COMMAND test_calls)
+
+    add_executable(test_webauthn tests/test_webauthn.cpp
+                   src/ui/webauthn.cpp src/data/model.cpp
+                   src/tdlib_client.cpp)
+    target_include_directories(test_webauthn PRIVATE src)
+    target_compile_options(test_webauthn PRIVATE -Wall -Wextra)
+    target_link_libraries(test_webauthn PRIVATE cui::cui)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_webauthn PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME webauthn COMMAND test_webauthn)
+
+    add_executable(test_inline_bots tests/test_inline_bots.cpp
+                   src/ui/inline_bots.cpp src/data/model.cpp
+                   src/tdlib_client.cpp)
+    target_include_directories(test_inline_bots PRIVATE src)
+    target_compile_options(test_inline_bots PRIVATE -Wall -Wextra)
+    target_link_libraries(test_inline_bots PRIVATE cui::cui)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_inline_bots PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME inline_bots COMMAND test_inline_bots)
+
+    add_executable(test_tgw tests/test_tgw.cpp
+                   src/ui/tgw.cpp src/data/model.cpp src/tdlib_client.cpp)
+    target_include_directories(test_tgw PRIVATE src)
+    target_compile_options(test_tgw PRIVATE -Wall -Wextra)
+    target_link_libraries(test_tgw PRIVATE cui::cui)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_tgw PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME tgw COMMAND test_tgw)
+
+    add_executable(test_passport tests/test_passport.cpp
+                   src/ui/passport.cpp src/data/model.cpp
+                   src/tdlib_client.cpp)
+    target_include_directories(test_passport PRIVATE src)
+    target_compile_options(test_passport PRIVATE -Wall -Wextra)
+    target_link_libraries(test_passport PRIVATE cui::cui)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_passport PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME passport COMMAND test_passport)
+
+    add_executable(test_payments tests/test_payments.cpp
+                   src/ui/payments.cpp src/data/model.cpp
+                   src/tdlib_client.cpp)
+    target_include_directories(test_payments PRIVATE src)
+    target_compile_options(test_payments PRIVATE -Wall -Wextra)
+    target_link_libraries(test_payments PRIVATE cui::cui)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_payments PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME payments COMMAND test_payments)
+
+    add_executable(test_iv tests/test_iv.cpp
+                   src/ui/iv.cpp src/tdlib_client.cpp)
+    target_include_directories(test_iv PRIVATE src)
+    target_compile_options(test_iv PRIVATE -Wall -Wextra)
+    target_link_libraries(test_iv PRIVATE cui::cui)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_iv PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME iv COMMAND test_iv)
+
+    add_executable(test_export tests/test_export.cpp
+                   src/ui/export.cpp src/tdlib_client.cpp)
+    target_include_directories(test_export PRIVATE src)
+    target_compile_options(test_export PRIVATE -Wall -Wextra)
+    target_link_libraries(test_export PRIVATE cui::cui)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_export PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME export COMMAND test_export)
+
+    add_executable(test_statistics tests/test_statistics.cpp
+                   src/data/model.cpp src/data/profile.cpp
+                   src/data/settings_store.cpp src/ui/settings.cpp
+                   src/ui/info_stats.cpp src/ui/history.cpp
+                   src/ui/dialogs.cpp src/ui/shell.cpp src/ui/menu.cpp
+                   src/ui/chat_helpers.cpp
+                   src/api/managers.cpp src/apiwrap/api_wrap.cpp
+                   src/tdlib_client.cpp src/ui/fluid/widgets.cpp
+                   src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp)
+    target_include_directories(test_statistics PRIVATE src)
+    target_compile_options(test_statistics PRIVATE -Wall -Wextra)
+    target_link_libraries(test_statistics PRIVATE cui::cui)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_statistics PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME statistics COMMAND test_statistics)
 endif()

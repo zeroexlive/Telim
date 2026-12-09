@@ -51,9 +51,11 @@
 #include "media/ffmpeg_util.h"
 #include "tdlib_client.h"
 #include "ui/boxes/peer_list_box.h"
+#include "ui/calls.h"
 #include "ui/chat_helpers.h"
 #include "ui/dialogs.h"
 #include "ui/editor.h"
+#include "ui/export.h"
 #include "ui/fluid/layout.h"
 #include "ui/fluid/screens.h"
 #include "ui/fluid/state.h"
@@ -62,15 +64,21 @@
 #include "ui/history.h"
 #include "ui/info.h"
 #include "ui/info_stats.h"
+#include "ui/inline_bots.h"
+#include "ui/iv.h"
 #include "ui/kit.h"
 #include "ui/media_viewer.h"
 #include "ui/menu.h"
+#include "ui/passport.h"
+#include "ui/payments.h"
 #include "ui/player_bar.h"
 #include "ui/qr.h"
 #include "ui/settings.h"
 #include "ui/shell.h"
 #include "ui/stories.h"
+#include "ui/tgw.h"
 #include "ui/tray.h"
+#include "ui/webauthn.h"
 
 namespace {
 
@@ -751,6 +759,22 @@ std::vector<fluid::FluidInspectorData::SharedMediaEntry> g_sharedEntries;
 telim::settings::Store g_settingsStore;
 telim::settingsui::SettingsUiState g_settingsUi;
 telim::info::InfoState g_infoState;
+// Features tranche state (calls, inline bots, tgw, Passport, payments,
+// IV, export, statistics pages, WebAuthn). Drawn by draw_features()
+// below; opened by the TELIM_DEBUG_* dev overrides in main().
+telim::calls::CallsState g_callsState;
+telim::webauthn::PasskeyState g_passkeyState;
+telim::inline_bots::InlineBotsState g_inlineBotsState;
+telim::tgw::TgwState g_tgwState;
+telim::passport::PassportState g_passportState;
+telim::payments::PaymentState g_paymentState;
+telim::iv::IvState g_ivState;
+telim::exporter::ExportState g_exportState;
+telim::info::StatsPageState g_statsPageState;
+int g_statsOpen = 0;         // TELIM_DEBUG_STATS*: 0 none, 1 stats,
+// 2 message statistics, 3 revenue statistics
+int64_t g_statsMessageId = 0;
+int64_t g_statsRevenueChatId = 0;
 
 // ---------------------------------------------------------------- Fluid state
 fluid::FluidState g_fluid;
@@ -916,6 +940,22 @@ void applyUpdates(const std::vector<Json> &updates) {
     for (const Json &frame : updates) {
         if (telim::dialogs::applyGlobalSearchResponse(
                 telim::dialogs::globalSearchResults(), g_session, frame))
+            continue;
+        // Features tranche: call updates go to the calls state machine
+        // (updateCall / updateGroupCall / participants / verification).
+        // Passport/payment responses are matched by @extra in their own
+        // senders (applyPassportResponse / applyPaymentResponse) and are
+        // not routed here — live flows are untestable in this sandbox.
+        if (telim::calls::applyUpdateCall(g_callsState.activeCall, frame))
+            continue;
+        if (telim::calls::applyUpdateGroupCall(
+                g_callsState.activeGroupCall, frame))
+            continue;
+        if (telim::calls::applyUpdateGroupCallParticipant(
+                g_callsState.activeGroupCall, frame))
+            continue;
+        if (telim::calls::applyUpdateGroupCallVerificationState(
+                g_callsState.activeGroupCall, frame))
             continue;
         int64_t pinnedChatId = g_selectedChatId;
         if (const Json *cid = frame.find("chat_id"))
@@ -2842,6 +2882,94 @@ void draw_info_panes(cui_ctx *ui) {
                                  g_mock);
 }
 
+// Features tranche surfaces (calls, inline bots, tgw, Passport,
+// payments, IV, export, statistics pages, WebAuthn). Each module's
+// draw function is a no-op while its surface is closed, except the
+// IV reader, export panel, inline results panel and passkeys page,
+// which are gated here on the TELIM_DEBUG_* open flags. Drawn on
+// every frame branch, like draw_settings/draw_info_panes.
+void draw_features(cui_ctx *ui) {
+    // Calls: panels guard on their own state (Idle / show* flags).
+    telim::calls::drawGroupCallTopBar(ui, g_callsState, g_session, g_td,
+                                      g_mock);
+    telim::calls::drawCallPanel(ui, g_callsState, g_session, g_td, g_mock);
+    telim::calls::drawGroupCallPanel(ui, g_callsState, g_session, g_td,
+                                     g_mock);
+    telim::calls::drawCallsHistoryDialog(ui, g_callsState, g_session, g_td,
+                                         g_mock);
+    telim::calls::drawGroupCallSettingsDialog(ui, g_callsState, g_session,
+                                              g_td, g_mock);
+    telim::calls::drawGroupCallInviteDialog(ui, g_callsState, g_session,
+                                            g_td, g_mock);
+    telim::calls::drawRecordingDialog(ui, g_callsState, g_session, g_td,
+                                      g_mock);
+    telim::calls::drawRtmpDialog(ui, g_callsState, g_session, g_td, g_mock);
+    telim::calls::drawChooseJoinAsDialog(ui, g_callsState, g_session, g_td,
+                                         g_mock);
+    telim::calls::drawScreenShareDialog(ui, g_callsState, g_session, g_td,
+                                        g_mock);
+    telim::calls::drawConferenceJoinDialog(ui, g_callsState, g_session,
+                                           g_td, g_mock);
+    telim::calls::drawCallDebugDialog(ui, g_callsState, g_session, g_td,
+                                      g_mock);
+    telim::calls::drawRatingCard(ui, g_callsState, g_session, g_td, g_mock);
+    // Inline bots + tgw.
+    telim::inline_bots::drawInlineResultsPanel(ui, g_inlineBotsState,
+                                               g_session, g_td, g_mock);
+    if (g_inlineBotsState.attachMenuOpen)
+        telim::inline_bots::drawAttachMenuBots(ui, g_inlineBotsState,
+                                               "Group", false, false);
+    telim::inline_bots::drawMiniAppConfirmDialog(ui, g_inlineBotsState);
+    telim::inline_bots::drawPreparedPreviewDialog(ui, g_inlineBotsState);
+    telim::inline_bots::drawDownloadFileDialog(ui, g_inlineBotsState);
+    if (g_inlineBotsState.downloadsPanelOpen)
+        telim::inline_bots::drawInlineDownloadsPanel(ui, g_inlineBotsState);
+    if (g_inlineBotsState.webAppPanelOpen)
+        telim::inline_bots::drawMiniAppPanel(ui, g_inlineBotsState, g_td,
+                                             g_mock);
+    telim::tgw::drawWidgetBubble(ui, g_tgwState, g_session, g_td, g_mock);
+    telim::tgw::drawBotWidgetPage(ui, g_tgwState, g_session, g_td, g_mock);
+    telim::tgw::drawWidgetLogDialog(ui, g_tgwState);
+    // Passport + payments (guard on state.open themselves).
+    telim::passport::drawPassportDialog(ui, g_passportState, g_session,
+                                        g_api, g_mock);
+    telim::payments::drawPaymentsDialog(ui, g_paymentState, g_session,
+                                        g_api, g_mock);
+    // Instant View + export (gated on the state open flags).
+    if (g_ivState.open)
+        telim::iv::drawInstantView(ui, g_ivState, g_td, g_mock);
+    if (g_exportState.open)
+        telim::exporter::drawExportPanel(ui, g_exportState, g_session, g_td,
+                                         g_mock);
+    // Statistics full pages (extend the info/ statistics pane).
+    if (g_statsOpen == 1)
+        telim::info::drawStatisticsPage(ui, g_statsPageState, g_session,
+                                        g_api, g_selectedChatId, g_mock);
+    else if (g_statsOpen == 2)
+        telim::info::drawMessageStatisticsPage(ui, g_statsPageState,
+                                               g_session, g_api,
+                                               g_selectedChatId,
+                                               g_statsMessageId, g_mock);
+    else if (g_statsOpen == 3)
+        telim::info::drawRevenueStatisticsPage(ui, g_statsPageState, g_td,
+                                               g_statsRevenueChatId, g_mock);
+    if (!g_statsPageState.open) g_statsOpen = 0;
+    // WebAuthn passkeys page (gated on the state open flag; the
+    // settings deep link tg://settings/passkeys is a follow-up).
+    if (g_passkeyState.pageOpen)
+        telim::webauthn::drawPasskeysPage(ui, g_passkeyState, g_session,
+                                          g_td, g_mock);
+    telim::webauthn::drawCableBox(ui, g_passkeyState, g_session, g_td,
+                                  g_mock);
+    telim::webauthn::drawTouchBox(ui, g_passkeyState, g_session, g_td,
+                                  g_mock);
+    telim::webauthn::drawPinBox(ui, g_passkeyState, g_session, g_td, g_mock);
+    telim::webauthn::drawDeletePasskeyDialog(ui, g_passkeyState, g_session,
+                                             g_td, g_mock);
+    telim::webauthn::drawPasskeysIntroBox(ui, g_passkeyState, g_session,
+                                          g_td, g_mock);
+}
+
 // ---------------------------------------------------------------- frame
 // ------------------------------------------------------- shell helpers
 std::string g_lastSeenError;  // last TDLib error already surfaced
@@ -3167,6 +3295,7 @@ void frame(cui_ctx *ui, void *) {
             draw_chat_layout(ui, shell);
         draw_settings(ui);
         draw_info_panes(ui);
+        draw_features(ui);
         cui_box_end(ui);  // root
         return;
     }
@@ -3174,6 +3303,7 @@ void frame(cui_ctx *ui, void *) {
         draw_setup(ui);
         draw_settings(ui);
         draw_info_panes(ui);
+        draw_features(ui);
         cui_box_end(ui);  // root
         return;
     }
@@ -3221,6 +3351,7 @@ void frame(cui_ctx *ui, void *) {
         draw_lock_screen(ui);
         draw_settings(ui);
         draw_info_panes(ui);
+        draw_features(ui);
         cui_box_end(ui);  // root
         return;
     }
@@ -3230,6 +3361,7 @@ void frame(cui_ctx *ui, void *) {
         draw_setup_email_screen(ui);
         draw_settings(ui);
         draw_info_panes(ui);
+        draw_features(ui);
         cui_box_end(ui);  // root
         return;
     }
@@ -3289,6 +3421,7 @@ void frame(cui_ctx *ui, void *) {
 
     draw_settings(ui);
     draw_info_panes(ui);
+    draw_features(ui);
     cui_box_end(ui);  // root
 }
 
@@ -3399,6 +3532,186 @@ int main(int argc, char **argv) {
         else if (p == "similar") pane = telim::info::Pane::Similar;
         if (pane != telim::info::Pane::None)
             telim::info::openPane(g_infoState, pane, g_selectedChatId);
+    }
+    // Features tranche dev overrides (mock mode):
+    // TELIM_DEBUG_CALL=1 seeds a live 1:1 call and shows its panel
+    // (no group panel); TELIM_DEBUG_CALLS=1 seeds a live 1:1 + group
+    // call and opens the group panel; TELIM_DEBUG_GROUPCALL=1 opens
+    // the group panel only; TELIM_DEBUG_HISTORY=1 opens the
+    // calls-history box.
+    if (std::getenv("TELIM_DEBUG_CALL")) {
+        telim::calls::seedMockCalls(g_callsState);
+        telim::calls::seedMockCalls(g_session);
+    }
+    if (std::getenv("TELIM_DEBUG_CALLS")) {
+        telim::calls::seedMockCalls(g_callsState);
+        telim::calls::seedMockCalls(g_session);
+        g_callsState.showGroupPanel = true;
+        g_callsState.showTopBar = true;
+    }
+    if (std::getenv("TELIM_DEBUG_GROUPCALL")) {
+        if (g_callsState.activeGroupCall.state ==
+            telim::calls::GroupCallState::Idle) {
+            telim::calls::seedMockCalls(g_callsState);
+            telim::calls::seedMockCalls(g_session);
+        }
+        g_callsState.showGroupPanel = true;
+    }
+    if (std::getenv("TELIM_DEBUG_HISTORY")) {
+        if (g_callsState.history.empty()) {
+            telim::calls::seedMockCalls(g_callsState);
+            telim::calls::seedMockCalls(g_session);
+        }
+        g_callsState.showHistory = true;
+    }
+    // TELIM_DEBUG_PASSKEYS=1 seeds mock passkeys and opens the
+    // Passkeys page.
+    if (std::getenv("TELIM_DEBUG_PASSKEYS")) {
+        telim::webauthn::seedMockPasskeys(g_passkeyState);
+        g_passkeyState.pageOpen = true;
+    }
+    // TELIM_DEBUG_INLINE=<query> seeds mock inline results and opens
+    // the results panel; TELIM_DEBUG_ATTACH=1 seeds attach-menu bots.
+    if (const char *iq = std::getenv("TELIM_DEBUG_INLINE")) {
+        telim::inline_bots::seedMockInlineResults(g_inlineBotsState,
+                                                  g_selectedChatId);
+        g_inlineBotsState.query.query = iq;
+        g_inlineBotsState.resultsPanelOpen = true;
+    }
+    if (std::getenv("TELIM_DEBUG_ATTACH")) {
+        telim::inline_bots::seedMockAttachBots(g_inlineBotsState);
+        g_inlineBotsState.attachMenuOpen = true;
+    }
+    // TELIM_DEBUG_WIDGET=1 seeds the mock widget and opens the bubble;
+    // TELIM_DEBUG_BOTWIDGET=<bot name> opens the bot profile widget
+    // page.
+    if (std::getenv("TELIM_DEBUG_WIDGET")) {
+        telim::tgw::seedMockWidget(g_tgwState, 1);
+        g_tgwState.bubbleOpen = true;
+    }
+    if (const char *bw = std::getenv("TELIM_DEBUG_BOTWIDGET")) {
+        telim::tgw::seedMockWebApp(g_tgwState);
+        g_tgwState.profilePage.open = true;
+        g_tgwState.profilePage.botName = bw;
+        g_tgwState.profilePage.hasMiniApp = true;
+    }
+    // TELIM_DEBUG_PASSPORT=1 seeds the mock Passport form (optional
+    // TELIM_DEBUG_PASSPORT_SCREEN=ask|create|error|edit-doc|
+    // edit-contact forces the screen, TELIM_DEBUG_PASSPORT_BOX=
+    // type|delete|verify-phone|verify-email|setup forces the box).
+    if (std::getenv("TELIM_DEBUG_PASSPORT")) {
+        telim::passport::seedMockPassport(g_passportState);
+        if (const char *ps = std::getenv("TELIM_DEBUG_PASSPORT_SCREEN")) {
+            std::string s = ps;
+            using telim::passport::PassportScreen;
+            if (s == "ask") g_passportState.screen = PassportScreen::AskPassword;
+            else if (s == "create") g_passportState.screen = PassportScreen::CreatePassword;
+            else if (s == "error") g_passportState.screen = PassportScreen::CriticalError;
+            else if (s == "edit-doc") g_passportState.screen = PassportScreen::EditDocument;
+            else if (s == "edit-contact") g_passportState.screen = PassportScreen::EditContact;
+        }
+        if (const char *pb = std::getenv("TELIM_DEBUG_PASSPORT_BOX")) {
+            std::string b = pb;
+            using telim::passport::PassportBox;
+            if (b == "type") g_passportState.box = PassportBox::DocTypeChooser;
+            else if (b == "delete") g_passportState.box = PassportBox::DeleteConfirm;
+            else if (b == "verify-phone") g_passportState.box = PassportBox::VerifyPhone;
+            else if (b == "verify-email") g_passportState.box = PassportBox::VerifyEmail;
+            else if (b == "setup") g_passportState.box = PassportBox::CloudPasswordSetup;
+        }
+    }
+    // TELIM_DEBUG_PAYMENT=1 seeds a mock checkout; =stars seeds the
+    // Stars box; =receipt seeds a checkout and opens its receipt.
+    if (const char *pm = std::getenv("TELIM_DEBUG_PAYMENT")) {
+        std::string m = pm;
+        if (m == "stars") {
+            telim::payments::seedMockStarsPayment(g_paymentState);
+        } else if (m == "receipt") {
+            telim::payments::seedMockPayment(g_paymentState);
+            telim::payments::openPaymentReceipt(g_paymentState, -2, 1);
+        } else {
+            telim::payments::seedMockPayment(g_paymentState);
+        }
+    }
+    // TELIM_DEBUG_IV=<url> opens the Instant View reader (mock article
+    // in mock mode); TELIM_DEBUG_IV_FILE=<path.md> loads a local
+    // Markdown file instead.
+    if (const char *iv = std::getenv("TELIM_DEBUG_IV")) {
+        telim::iv::openInstantView(g_ivState, g_td, iv, g_mock);
+        if (g_mock) telim::iv::seedMockInstantView(g_ivState);
+        g_ivState.open = true;
+    }
+    if (const char *ivf = std::getenv("TELIM_DEBUG_IV_FILE")) {
+        telim::iv::IvPage page;
+        std::string loadError;
+        if (telim::iv::loadLocalMarkdownFile(ivf, page, loadError)) {
+            g_ivState = telim::iv::IvState{};
+            g_ivState.page = page;
+            g_ivState.url = ivf;
+            g_ivState.open = true;
+        }
+    }
+    // TELIM_DEBUG_EXPORT=1 opens the full export panel;
+    // TELIM_DEBUG_EXPORT_CHAT=<chat index> opens the single-chat
+    // variant for that chat.
+    if (std::getenv("TELIM_DEBUG_EXPORT")) {
+        telim::exporter::seedMockExport(g_exportState);
+        g_exportState.open = true;
+    }
+    if (const char *ec = std::getenv("TELIM_DEBUG_EXPORT_CHAT")) {
+        int idx = std::atoi(ec);
+        telim::exporter::seedMockExport(g_exportState);
+        g_exportState.scope = telim::exporter::ExportScope::SingleChat;
+        if (idx >= 0 && idx < (int)g_session.chats().size()) {
+            g_exportState.options.singleChatId =
+                g_session.chats()[idx].id;
+            g_exportState.options.singleChatTitle =
+                g_session.chats()[idx].title;
+        }
+        g_exportState.open = true;
+    }
+    // Statistics triggers below seed by chat id: resolve the selected
+    // chat id here, the same way the frame() backstop does — at
+    // trigger time g_selectedChatId is still 0, so seeding with it
+    // stored the mock statistics under key 0 and the pages (which
+    // read the draw-time selected id) found nothing.
+    if (g_selectedChatId == 0 && !g_session.chats().empty() &&
+        g_selected >= 0 && g_selected < (int)g_session.chats().size())
+        g_selectedChatId = g_session.chats()[g_selected].id;
+    // TELIM_DEBUG_STATS=1 opens the statistics full page;
+    // TELIM_DEBUG_STATS_MSG=<chat index>:<message id> opens the
+    // message statistics page; TELIM_DEBUG_STATS_REVENUE=<chat index>
+    // (0 = own Stars/Gram revenue) opens the revenue page.
+    if (std::getenv("TELIM_DEBUG_STATS")) {
+        telim::info::seedMockStatistics(g_statsPageState, g_session,
+                                        g_selectedChatId);
+        g_statsPageState.open = true;
+        g_statsOpen = 1;
+    }
+    if (const char *sm = std::getenv("TELIM_DEBUG_STATS_MSG")) {
+        int ci = 0;
+        long midLong = 0;
+        if (std::sscanf(sm, "%d:%ld", &ci, &midLong) == 2) {
+            int64_t mid = midLong;
+            int64_t cid = g_selectedChatId;
+            if (ci >= 0 && ci < (int)g_session.chats().size())
+                cid = g_session.chats()[ci].id;
+            telim::info::seedMockStatistics(g_statsPageState, g_session,
+                                            cid);
+            g_statsMessageId = mid;
+            g_statsPageState.open = true;
+            g_statsOpen = 2;
+        }
+    }
+    if (const char *sr = std::getenv("TELIM_DEBUG_STATS_REVENUE")) {
+        int ci = std::atoi(sr);
+        int64_t cid = 0;
+        if (ci > 0 && ci < (int)g_session.chats().size())
+            cid = g_session.chats()[ci].id;
+        telim::info::seedMockStatistics(g_statsPageState, g_session, cid);
+        g_statsRevenueChatId = cid;
+        g_statsPageState.open = true;
+        g_statsOpen = 3;
     }
     cui_app_desc desc{};
     desc.title = "Telim";
