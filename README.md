@@ -75,11 +75,14 @@ Built 2026-12-09 on top of core messaging (local only, not pushed):
   thumbnails (clickable, with duration overlay), voice/audio waveform
   rows, document rows with download progress — the caption is the bubble
   text. Mock data: a "Media" chat (photo, video, voice, audio,
-  document, GIF) backed by locally generated fixtures
-  (`tests/fixtures/`, ffmpeg CLI), plus two mock stories for Alice.
+  document, GIF) backed by the fixture files in `tests/fixtures/`
+  (ffmpeg CLI) when they are present — the binary fixtures were
+  removed from the repo (the tests generate their media in-test now,
+  see `tests/media_gen.h`), so a plain checkout seeds no Media chat —
+  plus two mock stories for Alice.
 - **Tests:** `ctest` now runs 9 suites, all passing — `test_media`
-  (78 checks: loader priority/dedup/re-queue, RangeFile gap reads,
-  StreamPlayer local/stream, audio engine), `test_ffmpeg` (37 checks),
+  (82 checks: loader priority/dedup/re-queue, RangeFile gap reads,
+  StreamPlayer local/stream, audio engine), `test_ffmpeg` (45 checks),
   `test_editor` (147 checks). Release build: **0 warnings**.
 - Verified headless in `--mock` mode with screenshots
   (`/tmp/telim-shots/`): media chat with all six media rows, photo

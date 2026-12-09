@@ -143,22 +143,34 @@ void addMockChat(int64_t id, const char *title, const char *kind,
     for (auto &m : msgs) g_session.addMessage(id, m);
 }
 
-// P2 media tranche: mock fixtures (tests/fixtures, generated with
-// the ffmpeg CLI — photo.png, photo2.jpg, video.mp4, voice.wav,
-// audio.mp3, anim.gif, doc.txt). The dir is found via
-// $TELIM_FIXTURES_DIR, ./tests/fixtures, or the workspace checkout;
-// when it is absent, mock media messages are simply not seeded.
+// P2 media tranche: mock fixtures (tests/fixtures — photo.png,
+// photo2.jpg, video.mp4, voice.wav, audio.mp3, anim.gif, doc.txt).
+// The binary fixtures were removed from the repo (tests generate
+// their media in-test now, see tests/media_gen.h); the dir is found
+// via $TELIM_FIXTURES_DIR, ./tests/fixtures, or the workspace
+// checkout. A dir without the media files counts as absent, so mock
+// media messages are simply not seeded (the seeded rows would
+// otherwise point at deleted files).
 std::string g_fixturesDir;
 
 std::string findFixturesDir() {
+    std::string dir;
     if (const char *e = std::getenv("TELIM_FIXTURES_DIR")) {
-        if (std::filesystem::is_directory(e)) return e;
+        if (std::filesystem::is_directory(e)) dir = e;
     }
-    for (const char *cand : {"tests/fixtures", "Telim/tests/fixtures",
-                             "/home/hatch/workspace/telim/Telim/tests/fixtures"}) {
-        if (std::filesystem::is_directory(cand)) return cand;
+    if (dir.empty()) {
+        for (const char *cand : {"tests/fixtures", "Telim/tests/fixtures",
+                                 "/home/hatch/workspace/telim/Telim/tests/fixtures"}) {
+            if (std::filesystem::is_directory(cand)) {
+                dir = cand;
+                break;
+            }
+        }
     }
-    return "";
+    if (!dir.empty() &&
+        !std::filesystem::is_regular_file(dir + "/photo.png"))
+        return "";
+    return dir;
 }
 
 // One mock message carrying a media attachment. `kind` is the
