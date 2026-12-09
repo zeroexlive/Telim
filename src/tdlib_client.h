@@ -70,6 +70,8 @@ enum class AuthState {
     WaitEncryptionKey,
     WaitPhoneNumber,
     WaitCode,
+    WaitEmailAddress,     // login by email address (TDLib 1.8.71)
+    WaitEmailCode,        // code sent to the login email address
     WaitOtherDevice,      // QR login: waiting for the phone to confirm
     WaitPassword,         // 2FA
     WaitRegistration,     // new account: first/last name
@@ -77,6 +79,42 @@ enum class AuthState {
     LoggingOut,
     Closed,
     Error,
+};
+
+// What TDLib told us about the login code it sent (from
+// authorizationStateWaitCode.code_info, td_api.tl:79). The UI picks one
+// of the four code-screen variants from `type`: TelegramMessage,
+// Sms (+ Call countdown via nextType/timeout), Fragment (open the URL),
+// Firebase* (same digit boxes as Sms). Email codes arrive as a separate
+// state (WaitEmailCode) with `emailPattern` instead.
+struct CodeInfo {
+    std::string phoneNumber;
+    std::string type;        // e.g. "authenticationCodeTypeTelegramMessage"
+    std::string typeShort;   // "TelegramMessage" / "Sms" / "Call" / "Fragment" / ...
+    int length = 0;          // digits expected (0 = unknown)
+    int timeout = 0;         // seconds before the code can be re-sent
+    std::string nextType;    // short name of next_type, "" when none
+    std::string fragmentUrl; // set when type is Fragment
+    std::string emailPattern;  // set for WaitEmailCode ("j***@example.com")
+};
+
+// Terms of service attached to a state (WaitRegistration) or pushed later
+// (updateTermsOfService). Plain text only; entities are dropped.
+struct TermsInfo {
+    std::string id;          // terms_of_service_id (empty for registration)
+    std::string text;
+    int minUserAge = 0;
+    bool showPopup = false;
+};
+
+// TDLib connection state (updateConnectionState, td_api.tl:12300).
+enum class ConnectionState {
+    Unknown,
+    WaitingForNetwork,
+    ConnectingToProxy,
+    Connecting,
+    Updating,
+    Ready,
 };
 
 const char *authStateName(AuthState s);
@@ -121,6 +159,30 @@ public:
         std::lock_guard<std::mutex> lk(mu_);
         return qrLink_;
     }
+    CodeInfo codeInfo() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return codeInfo_;
+    }
+    TermsInfo registrationTerms() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return registrationTerms_;
+    }
+    // Terms pushed by the server after login (updateTermsOfService).
+    // Empty id means none pending. Cleared when accepted/declined.
+    TermsInfo pendingTerms() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return pendingTerms_;
+    }
+    ConnectionState connectionState() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return connection_;
+    }
+    // Updates queued by the receive thread, not yet drained by
+    // pollUpdates(). Lets the UI decide whether a wakeup is needed.
+    size_t pendingUpdateCount() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return inbox_.size();
+    }
     int64_t myUserId() const {
         std::lock_guard<std::mutex> lk(mu_);
         return myUserId_;
@@ -137,8 +199,26 @@ public:
     int64_t sendPhoneNumber(const std::string &phone);
     int64_t requestQrCode();  // -> WaitOtherDevice with a link
     int64_t checkCode(const std::string &code);
+    // Re-sends the login code (the "Didn't get the code?" link, and the
+    // voice-call trigger when the SMS timeout expires).
+    int64_t resendCode();
+    int64_t setEmailAddress(const std::string &email);
+    int64_t checkEmailCode(const std::string &code);
     int64_t checkPassword(const std::string &password);
+    // 2FA recovery: request the recovery code by email, then check it.
+    int64_t requestPasswordRecovery();
+    int64_t checkPasswordRecoveryCode(const std::string &code);
     int64_t registerUser(const std::string &firstName, const std::string &lastName);
+    // Reset (delete) the account — the password screen's "Reset account"
+    // flow. TDLib deletes it after a week; reason "Forgot password".
+    int64_t deleteAccount(const std::string &reason, const std::string &password);
+    // Accept server-pushed terms of service (updateTermsOfService).
+    int64_t acceptTerms(const std::string &termsId);
+    // Post-login "set up a login email" flow (setup-email lock):
+    // send a verification code to the address, then check it.
+    // The send returns EmailAddressAuthenticationCodeInfo (length + pattern).
+    int64_t sendLoginEmailCode(const std::string &email);
+    int64_t checkLoginEmailCode(const std::string &code);
     int64_t requestChats();   // getChats(chatListMain, limit 100)
     int64_t requestChat(int64_t chatId);  // getChat(chatId)
     int64_t requestHistory(int64_t chatId, int64_t fromMessageId, int limit);
@@ -146,6 +226,19 @@ public:
 
     // Low-level send (used by the requests above). Returns the @extra id.
     int64_t send(const Json &request);
+    std::string dataDir() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return dataDir_;
+    }
+
+    // Discards the pending (unauthorized) auth state and restarts fresh.
+    // Needed for QR -> phone: TDLib 1.8.71 has NO call that returns from
+    // authorizationStateWaitOtherDeviceConfirmation to WaitPhoneNumber —
+    // setAuthenticationPhoneNumber rejects it there (AuthManager.cpp), and
+    // the QR state persists in the binlog across restarts. The only way
+    // back is a fresh database. Safe only while not Ready (no authorized
+    // session exists yet); returns false when Ready. Keeps the `key` file.
+    bool resetAuth(const Credentials &creds);
 
 private:
     void receiveLoop();
@@ -165,6 +258,10 @@ private:
     AuthState auth_ = AuthState::Unstarted;
     std::string lastError_;
     std::string qrLink_;
+    CodeInfo codeInfo_;
+    TermsInfo registrationTerms_;
+    TermsInfo pendingTerms_;
+    ConnectionState connection_ = ConnectionState::Unknown;
     int64_t myUserId_ = 0;
     int64_t nextExtra_ = 1;
     Credentials creds_;

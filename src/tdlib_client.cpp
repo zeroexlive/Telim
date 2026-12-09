@@ -26,6 +26,8 @@ const char *authStateName(AuthState s) {
         case AuthState::WaitEncryptionKey: return "WaitEncryptionKey";
         case AuthState::WaitPhoneNumber: return "WaitPhoneNumber";
         case AuthState::WaitCode: return "WaitCode";
+        case AuthState::WaitEmailAddress: return "WaitEmailAddress";
+        case AuthState::WaitEmailCode: return "WaitEmailCode";
         case AuthState::WaitOtherDevice: return "WaitOtherDevice";
         case AuthState::WaitPassword: return "WaitPassword";
         case AuthState::WaitRegistration: return "WaitRegistration";
@@ -320,6 +322,43 @@ void TdClient::onUpdate(const Json &update) {
         }
         return;
     }
+    if (type == "updateConnectionState") {
+        const Json *state = update.find("state");
+        if (state) {
+            std::string cs = state->tdType();
+            ConnectionState next = ConnectionState::Unknown;
+            if (cs == "connectionStateWaitingForNetwork")
+                next = ConnectionState::WaitingForNetwork;
+            else if (cs == "connectionStateConnectingToProxy")
+                next = ConnectionState::ConnectingToProxy;
+            else if (cs == "connectionStateConnecting")
+                next = ConnectionState::Connecting;
+            else if (cs == "connectionStateUpdating")
+                next = ConnectionState::Updating;
+            else if (cs == "connectionStateReady")
+                next = ConnectionState::Ready;
+            std::lock_guard<std::mutex> lk(mu_);
+            connection_ = next;
+        }
+        return;
+    }
+    if (type == "updateTermsOfService") {
+        const Json *id = update.find("terms_of_service_id");
+        const Json *tos = update.find("terms_of_service");
+        if (tos) {
+            TermsInfo t;
+            if (id) t.id = id->asString();
+            if (const Json *txt = tos->find("text"))
+                if (const Json *plain = txt->find("text")) t.text = plain->asString();
+            if (const Json *age = tos->find("min_user_age"))
+                t.minUserAge = (int)age->asInt();
+            if (const Json *pop = tos->find("show_popup"))
+                t.showPopup = pop->asBool();
+            std::lock_guard<std::mutex> lk(mu_);
+            pendingTerms_ = t;
+        }
+        return;
+    }
     if (type == "updateAuthorizationState") {
         const Json *state = update.find("authorization_state");
         if (state) handleAuthState(*state);
@@ -350,6 +389,45 @@ void TdClient::handleAuthState(const Json &state) {
         next = AuthState::WaitPhoneNumber;
     } else if (st == "authorizationStateWaitCode") {
         next = AuthState::WaitCode;
+        // Parse code_info (td_api.tl:79): phone_number, type, next_type,
+        // timeout. The UI picks a code-screen variant from the type.
+        if (const Json *info = state.find("code_info")) {
+            CodeInfo ci;
+            if (const Json *p = info->find("phone_number")) ci.phoneNumber = p->asString();
+            if (const Json *t = info->find("type")) {
+                ci.type = t->tdType();
+                static const char *prefix = "authenticationCodeType";
+                ci.typeShort = ci.type.rfind(prefix, 0) == 0
+                                   ? ci.type.substr(std::strlen(prefix))
+                                   : ci.type;
+                if (const Json *len = t->find("length")) ci.length = (int)len->asInt();
+                if (const Json *url = t->find("url")) ci.fragmentUrl = url->asString();
+            }
+            if (const Json *to = info->find("timeout")) ci.timeout = (int)to->asInt();
+            if (const Json *nt = info->find("next_type")) {
+                std::string full = nt->tdType();
+                static const char *prefix = "authenticationCodeType";
+                ci.nextType = full.rfind(prefix, 0) == 0
+                                  ? full.substr(std::strlen(prefix))
+                                  : full;
+            }
+            std::lock_guard<std::mutex> lk(mu_);
+            codeInfo_ = ci;
+        }
+    } else if (st == "authorizationStateWaitEmailAddress") {
+        next = AuthState::WaitEmailAddress;
+    } else if (st == "authorizationStateWaitEmailCode") {
+        next = AuthState::WaitEmailCode;
+        if (const Json *info = state.find("code_info")) {
+            CodeInfo ci;
+            ci.type = "authenticationCodeTypeEmail";
+            ci.typeShort = "Email";
+            if (const Json *pat = info->find("email_address_pattern"))
+                ci.emailPattern = pat->asString();
+            if (const Json *len = info->find("length")) ci.length = (int)len->asInt();
+            std::lock_guard<std::mutex> lk(mu_);
+            codeInfo_ = ci;
+        }
     } else if (st == "authorizationStateWaitOtherDeviceConfirmation") {
         next = AuthState::WaitOtherDevice;
         const Json *link = state.find("link");
@@ -359,16 +437,23 @@ void TdClient::handleAuthState(const Json &state) {
         next = AuthState::WaitPassword;
     } else if (st == "authorizationStateWaitRegistration") {
         next = AuthState::WaitRegistration;
+        if (const Json *tos = state.find("terms_of_service")) {
+            TermsInfo t;
+            if (const Json *txt = tos->find("text"))
+                if (const Json *plain = txt->find("text")) t.text = plain->asString();
+            if (const Json *age = tos->find("min_user_age"))
+                t.minUserAge = (int)age->asInt();
+            if (const Json *pop = tos->find("show_popup"))
+                t.showPopup = pop->asBool();
+            std::lock_guard<std::mutex> lk(mu_);
+            registrationTerms_ = t;
+        }
     } else if (st == "authorizationStateReady") {
         next = AuthState::Ready;
     } else if (st == "authorizationStateLoggingOut") {
         next = AuthState::LoggingOut;
     } else if (st == "authorizationStateClosed") {
         next = AuthState::Closed;
-    } else if (st == "authorizationStateWaitEmailAddress" ||
-               st == "authorizationStateWaitEmailCode") {
-        next = AuthState::Error;
-        error = "Email login is not supported in Telim P1 — use phone number login.";
     } else {
         next = AuthState::Error;
         error = "Unexpected authorization state: " + st;
@@ -472,9 +557,10 @@ void TdClient::sendParameters() {
     req.set("system_version", Json::makeStr("Linux"));
     req.set("application_version", Json::makeStr("0.2.0"));
     {
-        // Diagnostic only: log the exact request with the api_hash value
-        // and the key masked, so a parameter problem can be seen without
-        // leaking either.
+        // Diagnostic only: log the exact request with the api_id, api_hash
+        // and key values masked, so a parameter problem can be seen
+        // without leaking any of them. (The api_id used to be logged
+        // unmasked here — fixed 2026-12-09.)
         std::string dumped = req.dump();
         for (const std::string &key :
              {std::string("\"api_hash\":\""), std::string("\"database_encryption_key\":\"")}) {
@@ -483,6 +569,15 @@ void TdClient::sendParameters() {
                 size_t begin = pos + key.size();
                 size_t end = dumped.find('"', begin);
                 if (end != std::string::npos) dumped.replace(begin, end - begin, "***");
+            }
+        }
+        {
+            const std::string key = "\"api_id\":";
+            size_t pos = dumped.find(key);
+            if (pos != std::string::npos) {
+                size_t begin = pos + key.size();
+                size_t end = dumped.find_first_not_of("0123456789", begin);
+                dumped.replace(begin, end - begin, "***");
             }
         }
         debugLog("send-params " + dumped);
@@ -537,6 +632,67 @@ int64_t TdClient::checkCode(const std::string &code) {
     return send(req);
 }
 
+int64_t TdClient::resendCode() {
+    Json req = obj("resendAuthenticationCode");
+    Json reason = obj("resendCodeReasonUserRequest");
+    req.set("reason", std::move(reason));
+    return send(req);
+}
+
+int64_t TdClient::setEmailAddress(const std::string &email) {
+    Json req = obj("setAuthenticationEmailAddress");
+    req.set("email_address", Json::makeStr(email));
+    return send(req);
+}
+
+int64_t TdClient::checkEmailCode(const std::string &code) {
+    Json req = obj("checkAuthenticationEmailCode");
+    Json auth = obj("emailAddressAuthenticationCode");
+    auth.set("code", Json::makeStr(code));
+    req.set("code", std::move(auth));
+    return send(req);
+}
+
+int64_t TdClient::requestPasswordRecovery() {
+    Json req = obj("requestAuthenticationPasswordRecovery");
+    return send(req);
+}
+
+int64_t TdClient::checkPasswordRecoveryCode(const std::string &code) {
+    Json req = obj("checkAuthenticationPasswordRecoveryCode");
+    req.set("recovery_code", Json::makeStr(code));
+    return send(req);
+}
+
+int64_t TdClient::deleteAccount(const std::string &reason, const std::string &password) {
+    Json req = obj("deleteAccount");
+    req.set("reason", Json::makeStr(reason));
+    req.set("password", Json::makeStr(password));
+    return send(req);
+}
+
+int64_t TdClient::acceptTerms(const std::string &termsId) {
+    Json req = obj("acceptTermsOfService");
+    req.set("terms_of_service_id", Json::makeStr(termsId));
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        pendingTerms_ = TermsInfo{};
+    }
+    return send(req);
+}
+
+int64_t TdClient::sendLoginEmailCode(const std::string &email) {
+    Json req = obj("sendEmailAddressVerificationCode");
+    req.set("email_address", Json::makeStr(email));
+    return send(req);
+}
+
+int64_t TdClient::checkLoginEmailCode(const std::string &code) {
+    Json req = obj("checkEmailAddressVerificationCode");
+    req.set("code", Json::makeStr(code));
+    return send(req);
+}
+
 int64_t TdClient::checkPassword(const std::string &password) {
     Json req = obj("checkAuthenticationPassword");
     req.set("password", Json::makeStr(password));
@@ -581,6 +737,33 @@ int64_t TdClient::logout() {
     }
     Json req = obj("logOut");
     return send(req);
+}
+
+bool TdClient::resetAuth(const Credentials &creds) {
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (auth_ == AuthState::Ready) return false;
+    }
+    stop();
+    // Delete the TDLib database files (binlog holds the saved QR auth
+    // state); keep the `key` file so the new database reuses it.
+    std::error_code ec;
+    if (std::filesystem::exists(dataDir_)) {
+        for (const auto &entry : std::filesystem::directory_iterator(dataDir_, ec)) {
+            std::string name = entry.path().filename().string();
+            if (name == "key") continue;
+            std::filesystem::remove_all(entry.path(), ec);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        paramsSent_ = false;
+        qrLink_.clear();
+        codeInfo_ = CodeInfo{};
+        registrationTerms_ = TermsInfo{};
+        lastError_.clear();
+    }
+    return start(creds, dataDir_);
 }
 
 }  // namespace telim

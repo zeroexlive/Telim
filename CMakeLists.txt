@@ -39,6 +39,7 @@ add_executable(telim src/main.cpp src/tdlib_client.cpp
                src/data/model.cpp
                src/api/managers.cpp
                src/apiwrap/api_wrap.cpp
+               src/ui/qr.cpp src/ui/kit.cpp src/ui/shell.cpp src/ui/tray.cpp
                src/ui/fluid/theme.cpp src/ui/fluid/layout.cpp
                src/ui/fluid/state.cpp src/ui/fluid/widgets.cpp
                src/ui/fluid/screens.cpp)
@@ -46,6 +47,11 @@ add_executable(telim src/main.cpp src/tdlib_client.cpp
 # "apiwrap/api_wrap.h" from src/ (and from each other).
 target_include_directories(telim PRIVATE src)
 target_link_libraries(telim PRIVATE cui::cui)
+if(UNIX AND NOT APPLE)
+    # The tray module talks raw X11 (XEmbed system-tray protocol).
+    find_package(X11 REQUIRED)
+    target_link_libraries(telim PRIVATE X11::X11)
+endif()
 if(TELIM_ENABLE_TDLIB)
     target_link_libraries(telim PRIVATE Td::TdJson)
     target_compile_definitions(telim PRIVATE TELIM_ENABLE_TDLIB)

@@ -58,6 +58,57 @@ search, calls UI beyond the existing P3 toasts, and the full Settings
 screens (language, notifications, storage, account). See "Known
 limits" for the measured deviations from the reference screenshots.
 
+## Status: Login + Shell — QR-first login, window/tray controller, CUI kit
+
+Built 2026-12-09 on top of the foundation tranche (local only, not pushed):
+
+- **QR-first login** (`intro/` note): the welcome screen goes to the QR
+  screen; phone is the fallback. The QR code is rendered as a real image
+  in CUI from a fresh QR encoder (`src/ui/qr.{h,cpp}` — byte mode,
+  versions 1–10, EC L/M/Q/H, spec-minimum mask choice; verified
+  bit-identical to the Python `qrcode` reference at forced masks, and
+  the on-screen pixels match the encoder output 1089/1089 modules).
+  Four code-screen variants from `CodeInfo` (Telegram-message with resend,
+  SMS with voice-call countdown, Fragment URL, email pattern), email-address
+  login, password screen with recovery mode and reset-account confirm,
+  registration with the terms gate. QR → phone needs a fresh database:
+  TDLib 1.8.71 has no call to leave `WaitOtherDeviceConfirmation`, so the
+  fallback uses `TdClient::resetAuth()` (stop, delete DB files, restart).
+  `api_id` is now also masked in the send-params debug log.
+- **Shell** (`mainwindow/` + `mainwidget/` + `window/` + `tray/` notes):
+  window controller with work modes (WindowAndTray / TrayOnly / WindowOnly),
+  geometry persistence (`~/.config/telim/shell.conf`), first-show rules,
+  passcode lock (salted SHA-256, 5-bad-tries flood, auto-lock timer),
+  terms lock (persistent modal; decline goes through a second box and a
+  delete confirm), setup-email lock flow, main menu from the rail
+  (rows without a backend are disabled, never fake), window title from
+  the active chat + unread counts, connecting strip (display-only —
+  TDLib has no "Try now" action), notifications toggle state machine.
+  Linux system tray on raw X11 (XEmbed protocol, unread badge, tray menu);
+  no AppIndicator/D-Bus dependency.
+- **CUI kit start** (`src/ui/kit.{h,cpp}`): digit-box code input
+  (auto-advance via re-keyed autofocus — pinned CUI v1.5.0 has no
+  `cui_focus_id`; that setter arrived in CUI after 1.5.0), field wrapper,
+  confirm box, QR image widget. Scoped to what login + shell use.
+- **UI-loop event block fixed:** the frame requests a timed wake
+  (`cui_request_wakeup`: 0.25 s during login, 0.5 s when Ready), so auth
+  and network updates redraw under Xvfb with no input. Verified headless:
+  with throwaway credentials the app advances from "Connecting…" to the
+  welcome screen on its own, and clicking "Start Messaging" reaches the
+  QR screen (`telim-login-live-wake.png`, `telim-login-live-qr.png`).
+- **Dev override:** `TELIM_LOGIN_SCREEN=qr|phone|code|code-sms|email|password|registration`
+  with `--mock` renders that login screen with fake data for screenshots.
+
+**Deferred (not dropped):** close-to-tray on window close (needs a CUI
+close hook — the X11 backend quits on WM_DELETE_WINDOW with no hook);
+passkey link on the QR screen (platform WebAuthn ceremony is P3);
+password hint (needs `getPasswordState`, P2); sign-up profile photo
+(after login via `setProfilePhoto`, P2); `cancelAuthenticationCode`
+does not exist in TDLib — leaving the code screen cannot cancel it
+server-side. Live login end-to-end is still blocked by the sandbox
+egress gateway (see below), not by Telim.
+
+
 ## Status: P1 — TDLib wiring and real login
 
 P0 (skeleton, mock data only) is done. P1 wires up TDLib and real login:
@@ -65,14 +116,13 @@ P0 (skeleton, mock data only) is done. P1 wires up TDLib and real login:
 - **TDLib v1.8.71** (`tdlib/td`, commit `b04fce43`) built once and installed
   to `~/workspace/telim/tdlib-install`; Telim links `Td::TdJson` and talks
   to Telegram through TDLib's JSON interface (`src/tdlib_client.{h,cpp}`).
-- **Login screens in CUI:** phone number → SMS/code → 2FA password →
-  registration for new accounts, plus QR-code login
-  (`requestQrCodeAuthentication` — the link is shown as text in P1; a QR
-  image is P2 work). The auth state machine is driven by
-  `updateAuthorizationState`; TDLib parameters are sent automatically
-  (in TDLib 1.8.71 `setTdlibParameters` takes flat fields — no
-  `tdlibParameters` wrapper — and the database encryption key is one of
-  them; there is no separate encryption-key step).
+- **Login screens in CUI:** QR-first login (welcome → QR code as a real
+  image → phone fallback), phone number → SMS/code → 2FA password →
+  registration for new accounts (see "Login + Shell" above). The auth
+  state machine is driven by `updateAuthorizationState`; TDLib parameters
+  are sent automatically (in TDLib 1.8.71 `setTdlibParameters` takes flat
+  fields — no `tdlibParameters` wrapper — and the database encryption key
+  is one of them; there is no separate encryption-key step).
 - **Session persistence:** TDLib's encrypted database in
   `~/.local/share/telim/tdlib` (override with `TELIM_DATA_DIR`) keeps the
   session, so a second launch goes straight to the chat list. The database
