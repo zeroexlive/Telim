@@ -45,6 +45,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -135,6 +136,13 @@ struct HistoryState {
     bool pickerOpen = false;
     bool connected = false;
     int64_t editingMessageId = 0;
+    // Media rendering (P2 media tranche), wired by main.cpp:
+    // mediaThumbnailFor returns a CACHED cui_texture for a message's
+    // media (0 when not downloaded / not an image). The cache lives in
+    // main.cpp because cui_image_load decodes from disk on every call
+    // and must not run per frame. Unset = no thumbnails drawn.
+    std::function<cui_texture(cui_ctx *ui, const data::Message &m)>
+        mediaThumbnailFor;
 };
 
 // Pure draft helpers (testable without CUI). restoreDraftIntoState
@@ -161,6 +169,13 @@ struct HistoryAction {
     int64_t replyToId = 0;
     int64_t contextMenuMessageId = 0;
     int64_t retryMessageId = 0;
+    // Media (P2 tranche): the user clicked a photo/video/document
+    // attachment (open the media viewer), pressed play on a
+    // voice/audio message (play via the audio engine), or asked to
+    // download a not-yet-downloaded file. main.cpp acts on these.
+    int64_t openMediaMessageId = 0;
+    int64_t playVoiceMessageId = 0;
+    int64_t downloadMediaMessageId = 0;
     std::string sendText;
     int64_t sendReplyToId = 0;
     int menuAction = 0;  // a menu::MenuAction value, or 0 (see ui/menu.h)

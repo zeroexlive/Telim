@@ -254,6 +254,12 @@ public:
                                    const std::string &offset, int32_t limit);
     int64_t getChatArchivedStories(int64_t chatId, int32_t fromStoryId,
                                    int32_t limit);
+    // Reaction on a story (reactionType is a ReactionType object, e.g.
+    // reactionTypeEmoji). Added by the P2 media tranche for the stories
+    // viewer (td_api.tl:15572).
+    int64_t setStoryReaction(int64_t chatId, int32_t storyId,
+                             const Json &reactionType,
+                             bool updateRecentReactions = true);
 
 private:
     telim::TdClient &td_;
@@ -352,6 +358,35 @@ private:
 // NOTE: NAME TRAP — getMessageReactionsList does NOT exist, use
 // getMessageAddedReactions. messages_SetTyping (tdesktop) is TDLib
 // sendChatAction — typing lives in the ApiWrap facade, not here.
+
+// tdesktop media/ + file_manager — file downloads and shared-media search.
+// P2 media tranche. downloadFile is the transport under the streaming
+// loader (src/media/streaming.h): offset/limit let the loader fetch a
+// byte range of a file at a chosen priority, which is how Telim does
+// range-priority loading without an MTProto streaming API.
+class FilesManager {
+public:
+    explicit FilesManager(telim::TdClient &td) : td_(td) {}
+
+    // Download a file (or a byte range of it — offset/limit). priority
+    // 1 = low, 32 = high; the streaming loader uses 1..16 by distance
+    // from the playhead. synchronous=false: progress arrives via
+    // updateFile. Returns the @extra id of the request.
+    int64_t downloadFile(int32_t fileId, int32_t priority, int64_t offset,
+                         int64_t limit, bool synchronous = false);
+    int64_t cancelDownloadFile(int32_t fileId, bool onlyIfPending = true);
+    // Returns the File object (cached info + local path if downloaded).
+    int64_t getFile(int32_t fileId);
+    // Resolve a remote file id (e.g. from a forwarded message) to a
+    // File; fileType is the @type string, e.g. "fileTypePhoto".
+    int64_t getRemoteFile(const std::string &remoteFileId,
+                          const std::string &fileType);
+    int64_t addFileToDownloads(int32_t fileId, int64_t chatId,
+                               int64_t messageId, int32_t priority);
+
+private:
+    telim::TdClient &td_;
+};
 
 // TODO(P3): News feed — custom MTProto, no TDLib equivalent
 // Missing feed_* functions in td_api.tl 1.8.71: there is no getNewsFeed /

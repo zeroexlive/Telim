@@ -8,6 +8,98 @@ It is developed from the empty
 (v7.5.1) only as a *behaviour reference* — no tdesktop code is copied into
 Telim (tdesktop is GPLv3; Telim is written fresh).
 
+## Status: Media — streaming design, media viewer, photo editor
+
+Built 2026-12-09 on top of core messaging (local only, not pushed):
+
+- **Streaming design first** (`src/media/streaming.h/.cpp`, `media/` note
+  §5): range-priority loading over TDLib `downloadFile` (offset/limit
+  ranges, 256 KiB chunks, playback position first, up to 4 ranges in
+  flight), a sparse `RangeFile` with a downloaded-range bitmap,
+  progressive playback with decode-ahead, seek (re-prioritises the
+  ranges around the new position), and the `RestrictToCustomIO`
+  privacy behaviour — FFmpeg is opened with a cleared protocol
+  whitelist, so no `http://`/`https://` URL can be opened by the
+  decoder at all (verified by test: an http URL probes to Unknown).
+  **Live limitation, not hidden:** TDLib's JSON `file` object only
+  reports the contiguous downloaded prefix (`downloaded_prefix_size`),
+  not which ranges landed, so the live range watcher in `main.cpp`
+  (`pumpStreamingDownloads`) can only feed ranges the prefix has
+  covered — out-of-order ranges wait for the prefix to catch up and
+  the player shows its waiting spinner. A TDLib-level fix (range
+  progress in `updateFile`) is P3/custom work.
+- **Media viewer** (`src/ui/media_viewer.h/.cpp`): photo first (closes
+  the open P1 item) via `cui_image_viewer_ex` (zoom/pan) with an FFmpeg
+  decode fallback for GIF/WebP; video via `StreamPlayer` (play/pause,
+  seek slider, volume, speed cycle 1→1.5→2→0.5, PiP — an in-window
+  strip, because CUI has one window and no floating/overlay primitive);
+  audio/voice via the audio engine + `cui_waveform_ex`; document rows
+  with Download / Show in folder; context menu (Save as…, Forward, Go
+  to message, Delete); album prev/next. Round-video seeking is
+  unsupported, as in tdesktop.
+- **Audio engine** (`src/media/audio.h/.cpp`): FFmpeg decode to PCM,
+  PulseAudio output (silent mode when no server is reachable),
+  Song/Voice slots with voice pre-empting song, speed 0.5–2.5× by
+  linear-interpolation resampling (pitch shifts — documented, not
+  tdesktop's time-stretch), repeat/order modes, `listenedMs()` per
+  track. **No TDLib listen-report function exists** (verified by grep
+  over `td_api.tl`) — server listen reporting is TODO (P3/custom),
+  not faked.
+- **Stories viewer** (`src/ui/stories.h/.cpp`): progress segments,
+  photo/video playback, caption, expiry, reactions via
+  `setStoryReaction`, reply box (plain message to the poster — full
+  story replies with story context are P3), stealth toggle only for
+  Premium (honest note otherwise). Photo auto-advance is 5 s — a
+  documented Telim default; the review could not verify tdesktop's
+  value.
+- **Photo editor** (`src/ui/editor.h/.cpp`, 147 checks): full-screen
+  layer (crop with aspect menu, flip/rotate, enhance wheel-only ±5/step
+  with a fading numeric indicator, paint with pen/arrow/marker/blur/
+  eraser, shapes, stickers, text, undo/redo capped at 50 snapshots —
+  tdesktop's limit is unverified, so 50 is a Telim choice), profile-
+  photo mode (fixed square crop, 640 px target), story caption bar.
+  Pipeline order is enhance → paint bake → crop → flip/rotate →
+  canvas fill, per the note. Saves back over the source file as PNG.
+- **FFmpeg decode only** (`src/media/ffmpeg_util.h/.cpp`): FFmpeg 6.1
+  linked as a library (`libavformat/libavcodec/libswscale/
+  libswresample/libavfilter/libavutil`), never vendored; probe, image
+  decode (rotation applied), PNG encode, frame generation (count/rate
+  deliberately 0 — animations are decoded, not timed, here), audio
+  decode to s16 stereo 48 kHz, waveform peaks (50 spans/s).
+- **Inspector shared-media tabs** are now real: Media/Files/Links/
+  Voice load from `searchChatMessages` filters via a new FilesManager
+  (`downloadFile`, `cancelDownloadFile`, `getFile`, `getRemoteFile`,
+  `addFileToDownloads`) and `Session::applySharedMedia`, with a 2-column
+  thumbnail grid, loading spinner, and honest empty states.
+- **History media rendering:** photo/video/animation/sticker/video-note
+  thumbnails (clickable, with duration overlay), voice/audio waveform
+  rows, document rows with download progress — the caption is the bubble
+  text. Mock data: a "Media" chat (photo, video, voice, audio,
+  document, GIF) backed by locally generated fixtures
+  (`tests/fixtures/`, ffmpeg CLI), plus two mock stories for Alice.
+- **Tests:** `ctest` now runs 9 suites, all passing — `test_media`
+  (78 checks: loader priority/dedup/re-queue, RangeFile gap reads,
+  StreamPlayer local/stream, audio engine), `test_ffmpeg` (37 checks),
+  `test_editor` (147 checks). Release build: **0 warnings**.
+- Verified headless in `--mock` mode with screenshots
+  (`/tmp/telim-shots/`): media chat with all six media rows, photo
+  viewer (zoom 75%, Flip H/V, Fit, 100%, 1/6 album), video viewer
+  (decoded frame, Pause, seek 0:01/0:03, volume, 1x, PiP), full-screen
+  photo editor (crop handles, Flip/Rotate/Draw/Ratio, Done), stories
+  viewer, inspector Media + Files tabs with real entries, QR login
+  screen still renders. **Live-media verification is untestable here**
+  (sandbox egress blocks all direct TCP to Telegram) — what would
+  verify it: flip `other_tcp` Deny→Ask, or a machine with direct
+  egress, then a real photo/video download through the range watcher.
+
+**Deferred (not dropped):** video/audio timelines in the editor (P3);
+animated/GIF export and the 10 MB GIF gate; MPRIS system media controls
+(dbus-1 is present, but a full `org.mpris.MediaPlayer2` service is a
+separate subsystem — deferred, not faked); theme preview mode and poll
+voting in the viewer; live-stream view (custom media-engine P3 work
+shared with `calls/`); OCR text recognition (platform work, no TDLib
+equivalent); in-chat search; reactions sending (display only).
+
 ## Status: Core Messaging — dialogs, history, chat helpers, PeerListBox
 
 Built 2026-12-09 on top of login+shell (local only, not pushed):
@@ -322,8 +414,10 @@ mandatory, not optional.
   in P1.
 - **P2 — Everyday features:** replies, forwards, edit/delete and the
   dialogs/history core are done (2026-12-09, core messaging tranche);
-  still open in P2: reactions sending, stickers/emoji/GIFs, voice notes,
-  media viewer, downloads, folders, archive action (no TDLib function in
+  media is done (2026-12-09, media tranche: streaming design, media
+  viewer, photo editor, stories viewer, audio engine, inspector
+  shared-media tabs); still open in P2: reactions sending,
+  stickers/emoji/GIFs, folders, archive action (no TDLib function in
   1.8.71), contacts, notifications, settings, scheduled messages,
   polls, bots/inline, saved messages, secret chats.
 - **Fluid — Telegram Fluid redesign (done 2026-12-08, on top of P1):**

@@ -91,6 +91,10 @@ enum class EventType {
     FolderListChanged,
     StickerSetUpdated,
     StoryUpdated,
+    FileUpdated,        // a download/upload progressed or finished
+                        // (messageId = file id, text = local path or "")
+    SharedMediaUpdated,  // shared-media search results arrived for a chat
+                         // (messageId = tab index)
     OptionChanged,  // a TDLib option (app config / premium limit) changed
     SessionCleared,  // logout / account switch: all state dropped
 };
@@ -170,6 +174,56 @@ struct Message {
         bool mine = false;
     };
     std::vector<Reaction> reactions;
+    // Media attachment, parsed from the content object (P2 media
+    // tranche). Empty (kind == "") for text-only messages. fileId is
+    // the TDLib file id used by downloadFile / the streaming loader;
+    // localPath is set once the file is fully downloaded into the
+    // TDLib cache.
+    struct Media {
+        std::string kind;  // "photo"|"video"|"document"|"audio"|"voice"|
+                           // "animation"|"sticker"|"videoNote"|""
+        std::string caption;  // formatted caption text (no entities kept)
+        int32_t fileId = 0;   // TDLib file id (0 = none)
+        std::string localPath;  // TDLib cache path once downloaded
+        bool isLocal = false;   // fully downloaded locally
+        std::string remoteId;   // remote file id (for sharing / re-send)
+        int64_t size = 0;       // total bytes (0 = unknown)
+        int64_t expectedSize = 0;
+        int64_t downloadedSize = 0;  // current download progress
+        int64_t downloadedPrefixSize = 0;  // contiguous prefix on disk
+        bool isDownloadingActive = false;
+        bool isDownloadingCompleted = false;
+        bool isUploadingActive = false;
+        int width = 0, height = 0;    // photo/video/sticker dimensions
+        int duration = 0;             // seconds (video/audio/voice)
+        std::string mimeType;         // document/audio mime type
+        std::string fileName;         // document/audio file name
+        bool supportsStreaming = false;  // video: progressive playback
+        bool isRound = false;            // video note
+        bool isSecret = false;
+        // Thumbnail (smallest photoSize): same fields as the main file.
+        int32_t thumbFileId = 0;
+        std::string thumbLocalPath;
+        int thumbWidth = 0, thumbHeight = 0;
+        int64_t thumbSize = 0;
+        bool thumbDownloaded = false;
+        // Sticker extras.
+        std::string stickerEmoji;
+        bool isAnimatedSticker = false;
+        bool isVideoSticker = false;
+        // Voice-note waveform (messageVoiceNote.waveform, 5-bit samples
+        // packed into bytes) — the viewer draws it with cui_waveform_ex.
+        std::vector<uint8_t> waveform;
+        // Audio performer/title (messageAudio).
+        std::string performer;
+        std::string title;
+    };
+    Media media;
+    bool hasMedia() const { return !media.kind.empty(); }
+    bool isPhoto() const { return media.kind == "photo"; }
+    bool isVideo() const { return media.kind == "video"; }
+    bool isVoice() const { return media.kind == "voice"; }
+    bool isAudio() const { return media.kind == "audio"; }
 };
 
 struct Chat {
@@ -275,6 +329,15 @@ struct Story {
     int64_t expiresAt = 0;
     bool isRead = false;
     std::string mediaKind;  // "Photo" | "Video"
+    // Full story media (filled by applyStory from a `story` object;
+    // applyActiveStories only fills the header fields above).
+    std::string caption;
+    int32_t fileId = 0;
+    std::string localPath;  // TDLib cache path once downloaded
+    bool isLocal = false;
+    int64_t size = 0;
+    int width = 0, height = 0;
+    int duration = 0;  // seconds (video stories)
 };
 
 struct StealthMode {
@@ -434,11 +497,47 @@ public:
     void setStickerSet(const Json &setObj);  // TDLib `stickerSet`
     const StickerSet *stickerSet(int64_t id) const;
     void applyActiveStories(int64_t chatId, const Json &activeStories);
+    // Apply a full `story` object (getStory response): fills the
+    // media fields above and publishes StoryUpdated.
+    void applyStory(int64_t chatId, const Json &storyObj);
     const Story *story(int64_t chatId, int32_t storyId) const;
+    // All active stories known for a chat (chronological). P2 media
+    // tranche: the stories viewer builds its list from this.
+    std::vector<Story> storiesForChat(int64_t chatId) const;
     const StealthMode &stealthMode() const { return stealth_; }
     void setStealthMode(int64_t enabledTill, int64_t cooldownTill);
     void setBotInfo(int64_t userId, BotInfo info);
     const BotInfo *botInfo(int64_t userId) const;
+
+    // --- files / shared media (P2 media tranche) -----------------------
+    // Download/upload progress for one TDLib file, from updateFile.
+    struct FileProgress {
+        int32_t fileId = 0;
+        std::string localPath;  // set once fully downloaded
+        int64_t size = 0;
+        int64_t downloadedSize = 0;
+        // Contiguous downloaded prefix on disk (local.downloaded_
+        // prefix_size). The live range watcher uses this — not
+        // downloadedSize — to decide which in-flight ranges have
+        // actually landed in the TDLib cache file.
+        int64_t downloadedPrefixSize = 0;
+        bool isDownloadingActive = false;
+        bool isDownloadingCompleted = false;
+        bool isUploadingActive = false;
+    };
+    // Apply an updateFile object (its `file` field). Publishes
+    // FileUpdated. Also updates the matching Message::media in the
+    // open chats so history rows can show progress.
+    void applyFileUpdate(const Json &updateFile);
+    const FileProgress *fileProgress(int32_t fileId) const;
+    // Shared-media search results for the inspector tabs
+    // (tab 0 = PhotoAndVideo, 1 = Document, 2 = Url, 3 =
+    // VoiceAndVideoNote). Replaces the tab's list; publishes
+    // SharedMediaUpdated. The messages are parsed with messageFromTl,
+    // so their Message::media is populated.
+    void applySharedMedia(int64_t chatId, int tab, const Json &messages);
+    const std::vector<Message> &sharedMedia(int64_t chatId, int tab) const;
+    bool sharedMediaLoaded(int64_t chatId, int tab) const;
 
     // --- options / premium limits --------------------------------------
     void applyOption(const std::string &name, const Json &value);
@@ -471,6 +570,9 @@ private:
     PremiumLimits limits_;
     std::map<int32_t, int64_t> sendingToTemp_;  // sending_id -> temp id
     int64_t nextTempId_ = -1;
+    std::map<int32_t, FileProgress> fileProgress_;
+    // chatId -> tab -> messages (shared-media search results)
+    std::map<int64_t, std::map<int, std::vector<Message>>> sharedMedia_;
 };
 
 }  // namespace telim::data

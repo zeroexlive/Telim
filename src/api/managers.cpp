@@ -649,6 +649,17 @@ int64_t StoriesManager::activateStoryStealthMode() {
     return td_.send(req("activateStoryStealthMode"));
 }
 
+int64_t StoriesManager::setStoryReaction(int64_t chatId, int32_t storyId,
+                                         const Json &reactionType,
+                                         bool updateRecentReactions) {
+    Json r = req("setStoryReaction");
+    r.set("story_poster_chat_id", Json::makeInt(chatId));
+    r.set("story_id", Json::makeInt(storyId));
+    r.set("reaction_type", reactionType);
+    r.set("update_recent_reactions", Json::makeBool(updateRecentReactions));
+    return td_.send(r);
+}
+
 int64_t StoriesManager::getChatStoryInteractions(int64_t chatId, int32_t storyId,
                                                  const Json &reactionType,
                                                  bool preferForwards,
@@ -923,5 +934,53 @@ int64_t ReactionsManager::viewMessages(int64_t chatId,
     r.set("force_read", Json::makeBool(forceRead));
     return td_.send(r);
 }
+
+// ---------------------------------------------------------------- files
+int64_t FilesManager::downloadFile(int32_t fileId, int32_t priority,
+                                   int64_t offset, int64_t limit,
+                                   bool synchronous) {
+    Json r = req("downloadFile");
+    r.set("file_id", Json::makeInt(fileId));
+    r.set("priority", Json::makeInt(priority));
+    r.set("offset", Json::makeInt(offset));
+    r.set("limit", Json::makeInt(limit));
+    r.set("synchronous", Json::makeBool(synchronous));
+    return td_.send(r);
+}
+
+int64_t FilesManager::cancelDownloadFile(int32_t fileId, bool onlyIfPending) {
+    Json r = req("cancelDownloadFile");
+    r.set("file_id", Json::makeInt(fileId));
+    r.set("only_if_pending", Json::makeBool(onlyIfPending));
+    return td_.send(r);
+}
+
+int64_t FilesManager::getFile(int32_t fileId) {
+    Json r = req("getFile");
+    r.set("file_id", Json::makeInt(fileId));
+    return td_.send(r);
+}
+
+int64_t FilesManager::getRemoteFile(const std::string &remoteFileId,
+                                    const std::string &fileType) {
+    Json r = req("getRemoteFile");
+    r.set("remote_file_id", Json::makeStr(remoteFileId));
+    r.set("file_type", typed(fileType));
+    return td_.send(r);
+}
+
+int64_t FilesManager::addFileToDownloads(int32_t fileId, int64_t chatId,
+                                         int64_t messageId, int32_t priority) {
+    Json r = req("addFileToDownloads");
+    r.set("file_id", Json::makeInt(fileId));
+    r.set("chat_id", Json::makeInt(chatId));
+    r.set("message_id", Json::makeInt(messageId));
+    r.set("priority", Json::makeInt(priority));
+    return td_.send(r);
+}
+
+// NOTE: shared-media search is ApiWrap::searchChatMessages (apiwrap),
+// which already takes a SearchMessagesFilter @type string — the
+// inspector uses it directly, so FilesManager does not duplicate it.
 
 }  // namespace telim::api

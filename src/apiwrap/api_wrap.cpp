@@ -88,6 +88,7 @@ ApiWrap::ApiWrap(TdClient &td, data::Session &session)
     stories_ = std::make_unique<api::StoriesManager>(td_);
     bots_ = std::make_unique<api::BotsManager>(td_);
     reactions_ = std::make_unique<api::ReactionsManager>(td_);
+    files_ = std::make_unique<api::FilesManager>(td_);
 }
 
 bool ApiWrap::hasInflightWork() const {
@@ -337,6 +338,28 @@ int64_t ApiWrap::searchChatMessages(int64_t chatId, const std::string &query,
     req.set("limit", Json::makeInt(limit));
     req.set("filter", obj(filterType.c_str()));
     return td_.send(req);
+}
+
+int64_t ApiWrap::requestSharedMedia(int64_t chatId, int tab, int limit) {
+    // Inspector tab -> SearchMessagesFilter @type (td_api.tl:7277-7310).
+    const char *filter = "searchMessagesFilterPhotoAndVideo";
+    switch (tab) {
+        case 1: filter = "searchMessagesFilterDocument"; break;
+        case 2: filter = "searchMessagesFilterUrl"; break;
+        case 3: filter = "searchMessagesFilterVoiceAndVideoNote"; break;
+        default: break;
+    }
+    int64_t extra = searchChatMessages(chatId, "", filter, 0, limit);
+    pending_[extra] = "shared:" + std::to_string(chatId) + ":" +
+                      std::to_string(tab);
+    return extra;
+}
+
+int64_t ApiWrap::requestStory(int64_t chatId, int32_t storyId) {
+    int64_t extra = stories().getStory(chatId, storyId, false);
+    pending_[extra] = "story:" + std::to_string(chatId) + ":" +
+                      std::to_string(storyId);
+    return extra;
 }
 
 int64_t ApiWrap::getChatPinnedMessage(int64_t chatId) {
@@ -906,6 +929,26 @@ void ApiWrap::handleUpdates(const std::vector<Json> &updates,
         } else if (t == "updateOption") {
             const Json *value = u.find("value");
             if (value) session_.applyOption(fieldStr(u, "name"), *value);
+        } else if (t == "updateFile") {
+            // Download/upload progress: mirrored into the Session (file
+            // progress map + matching loaded messages) and on to the
+            // streaming loader via the FileUpdated event.
+            session_.applyFileUpdate(u);
+        } else if (t == "foundChatMessages") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() &&
+                it->second.rfind("shared:", 0) == 0) {
+                std::string tag = it->second;
+                pending_.erase(it);
+                // "shared:<chatId>:<tab>"
+                size_t c1 = tag.find(':', 7);
+                if (c1 != std::string::npos) {
+                    int64_t chatId = std::stoll(tag.substr(7, c1 - 7));
+                    int tab = std::stoi(tag.substr(c1 + 1));
+                    const Json *msgs = u.find("messages");
+                    if (msgs) session_.applySharedMedia(chatId, tab, *msgs);
+                }
+            }
         } else if (t == "updateNewMessage") {
             const Json *m = u.find("message");
             if (m) {
@@ -995,6 +1038,17 @@ void ApiWrap::handleUpdates(const std::vector<Json> &updates,
             if (it != pending_.end() && it->second.rfind("folder:", 0) == 0)
                 pending_.erase(it);
             session_.applyChatFolder(u);
+        } else if (t == "story") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() && it->second.rfind("story:", 0) == 0) {
+                std::string tag = it->second;
+                pending_.erase(it);
+                size_t c1 = tag.find(':', 6);
+                if (c1 != std::string::npos) {
+                    int64_t chatId = std::stoll(tag.substr(6, c1 - 6));
+                    session_.applyStory(chatId, u);
+                }
+            }
         } else if (t == "chatActiveStories") {
             session_.applyActiveStories(fieldInt(u, "chat_id"), u);
         }

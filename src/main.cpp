@@ -33,18 +33,25 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "apiwrap/api_wrap.h"
 #include "data/model.h"
+#include "media/audio.h"
+#include "media/ffmpeg_util.h"
 #include "tdlib_client.h"
 #include "ui/boxes/peer_list_box.h"
 #include "ui/chat_helpers.h"
 #include "ui/dialogs.h"
+#include "ui/editor.h"
 #include "ui/fluid/layout.h"
 #include "ui/fluid/screens.h"
 #include "ui/fluid/state.h"
@@ -52,9 +59,12 @@
 #include "ui/fluid/widgets.h"
 #include "ui/history.h"
 #include "ui/kit.h"
+#include "ui/media_viewer.h"
 #include "ui/menu.h"
+#include "ui/player_bar.h"
 #include "ui/qr.h"
 #include "ui/shell.h"
+#include "ui/stories.h"
 #include "ui/tray.h"
 
 namespace {
@@ -126,6 +136,72 @@ void addMockChat(int64_t id, const char *title, const char *kind,
     c.historyLoaded = true;
     g_session.addChat(c);
     for (auto &m : msgs) g_session.addMessage(id, m);
+}
+
+// P2 media tranche: mock fixtures (tests/fixtures, generated with
+// the ffmpeg CLI — photo.png, photo2.jpg, video.mp4, voice.wav,
+// audio.mp3, anim.gif, doc.txt). The dir is found via
+// $TELIM_FIXTURES_DIR, ./tests/fixtures, or the workspace checkout;
+// when it is absent, mock media messages are simply not seeded.
+std::string g_fixturesDir;
+
+std::string findFixturesDir() {
+    if (const char *e = std::getenv("TELIM_FIXTURES_DIR")) {
+        if (std::filesystem::is_directory(e)) return e;
+    }
+    for (const char *cand : {"tests/fixtures", "Telim/tests/fixtures",
+                             "/home/hatch/workspace/telim/Telim/tests/fixtures"}) {
+        if (std::filesystem::is_directory(cand)) return cand;
+    }
+    return "";
+}
+
+// One mock message carrying a media attachment. `kind` is the
+// Message::Media kind ("photo"|"video"|"voice"|"audio"|"document"|
+// "animation"); `tlKind` is the TDLib content @type.
+telim::data::Message mockMediaMsg(int64_t id, const char *kind,
+                                  const char *tlKind,
+                                  const std::string &path, bool mine,
+                                  int64_t date, const char *caption,
+                                  int width, int height, int duration,
+                                  const char *fileName, const char *mime) {
+    telim::data::Message m;
+    m.id = id;
+    m.kind = tlKind;
+    m.mine = mine;
+    m.date = date;
+    m.status = telim::data::Message::Status::Sent;
+    m.media.kind = kind;
+    m.media.localPath = path;
+    m.media.isLocal = !path.empty();
+    if (!path.empty()) {
+        std::error_code ec;
+        m.media.size = (int64_t)std::filesystem::file_size(path, ec);
+        m.media.isDownloadingCompleted = true;
+    }
+    m.media.caption = caption ? caption : "";
+    m.media.width = width;
+    m.media.height = height;
+    m.media.duration = duration;
+    m.media.fileName = fileName ? fileName : "";
+    m.media.mimeType = mime ? mime : "";
+    if (std::string(kind) == "voice") {
+        // 5-bit waveform samples (0..31), a simple swell.
+        for (int i = 0; i < 40; i++)
+            m.media.waveform.push_back(
+                (uint8_t)(8 + 20 * (i < 20 ? i : 40 - i) / 20));
+    }
+    std::string label = std::string(kind) == "photo"      ? "[Photo]"
+                        : std::string(kind) == "video"    ? "[Video]"
+                        : std::string(kind) == "voice"    ? "[Voice message]"
+                        : std::string(kind) == "audio"    ? "[Audio]"
+                        : std::string(kind) == "document" ? "[File]"
+                        : std::string(kind) == "animation" ? "[GIF]"
+                                                          : "[Media]";
+    m.text = label + (m.media.caption.empty()
+                          ? std::string()
+                          : " " + m.media.caption);
+    return m;
 }
 
 void seedMockData() {
@@ -221,6 +297,118 @@ void seedMockData() {
             if (m.id == 3) m.edited = true;
     }
     if (telim::data::Chat *mc = g_session.chat(-9)) mc->archived = true;
+
+    // P2 media tranche: a "Media" chat with one message of each media
+    // kind, backed by the generated fixtures, so the history media
+    // rows, the viewer, the editor, the player bar and the inspector
+    // tabs can all be exercised in mock mode. Skipped when the
+    // fixtures dir is absent (e.g. a bare checkout without tests/).
+    g_fixturesDir = findFixturesDir();
+    if (!g_fixturesDir.empty()) {
+        std::string F = g_fixturesDir + "/";
+        addMockChat(-11, "Media", "Chat", "test fixtures", 0, false, false,
+                    { mockMediaMsg(1, "photo", "messagePhoto", F + "photo.png",
+                                   false, mockDate(0, 11, 0),
+                                   "Sunset over the test pattern", 640, 480, 0,
+                                   "", "image/png"),
+                      mockMediaMsg(2, "video", "messageVideo", F + "video.mp4",
+                                   false, mockDate(0, 11, 1),
+                                   "Three seconds of testsrc", 320, 240, 3, "",
+                                   "video/mp4"),
+                      mockMediaMsg(3, "voice", "messageVoiceNote",
+                                   F + "voice.wav", false, mockDate(0, 11, 2),
+                                   "", 0, 0, 2, "", "audio/wav"),
+                      mockMediaMsg(4, "audio", "messageAudio", F + "audio.mp3",
+                                   false, mockDate(0, 11, 3), "", 0, 0, 3,
+                                   "audio.mp3", "audio/mpeg"),
+                      mockMediaMsg(5, "document", "messageDocument",
+                                   F + "doc.txt", false, mockDate(0, 11, 4), "",
+                                   0, 0, 0, "doc.txt", "text/plain"),
+                      mockMediaMsg(6, "animation", "messageAnimation",
+                                   F + "anim.gif", false, mockDate(0, 11, 5),
+                                   "", 160, 120, 1, "anim.gif", "image/gif") });
+        // A second photo in the Alice chat, so the main history view
+        // shows a media row without opening the Media chat.
+        if (g_session.chat(-2)) {
+            g_session.addMessage(
+                -2, mockMediaMsg(7, "photo", "messagePhoto", F + "photo2.jpg",
+                                 false, mockDate(0, 10, 44),
+                                 "The new colour bars", 640, 480, 0, "",
+                                 "image/jpeg"));
+        }
+        // Mock stories for the Alice chat (photo + video), via the
+        // same applyStory path the live getStory responses use.
+        auto mockStory = [&](int32_t id, const char *contentType,
+                             const std::string &path, const char *caption,
+                             int w, int h, int dur) {
+            telim::Json s = telim::Json::makeObj();
+            s.set("@type", telim::Json::makeStr("story"));
+            s.set("id", telim::Json::makeInt(id));
+            s.set("poster_chat_id", telim::Json::makeInt(-2));
+            s.set("date", telim::Json::makeInt(mockDate(0, 10, 0)));
+            s.set("expires_at",
+                  telim::Json::makeInt(mockDate(0, 10, 0) + 86400));
+            telim::Json cap = telim::Json::makeObj();
+            cap.set("@type", telim::Json::makeStr("formattedText"));
+            cap.set("text", telim::Json::makeStr(caption));
+            cap.set("entities", telim::Json::makeArr());
+            s.set("caption", cap);
+            telim::Json content = telim::Json::makeObj();
+            content.set("@type", telim::Json::makeStr(contentType));
+            if (std::string(contentType) == "storyContentPhoto") {
+                telim::Json photo = telim::Json::makeObj();
+                photo.set("@type", telim::Json::makeStr("photo"));
+                telim::Json sizes = telim::Json::makeArr();
+                telim::Json sz = telim::Json::makeObj();
+                sz.set("@type", telim::Json::makeStr("photoSize"));
+                sz.set("type", telim::Json::makeStr("x"));
+                sz.set("width", telim::Json::makeInt(w));
+                sz.set("height", telim::Json::makeInt(h));
+                telim::Json file = telim::Json::makeObj();
+                file.set("@type", telim::Json::makeStr("file"));
+                file.set("id", telim::Json::makeInt(0));
+                std::error_code ec;
+                file.set("size", telim::Json::makeInt(
+                                     (int64_t)std::filesystem::file_size(path, ec)));
+                telim::Json local = telim::Json::makeObj();
+                local.set("@type", telim::Json::makeStr("localFile"));
+                local.set("path", telim::Json::makeStr(path));
+                local.set("is_downloading_completed",
+                          telim::Json::makeBool(true));
+                file.set("local", local);
+                sz.set("photo", file);
+                sizes.push(sz);
+                photo.set("sizes", sizes);
+                content.set("photo", photo);
+            } else {
+                telim::Json video = telim::Json::makeObj();
+                video.set("@type", telim::Json::makeStr("storyVideo"));
+                video.set("width", telim::Json::makeInt(w));
+                video.set("height", telim::Json::makeInt(h));
+                video.set("duration", telim::Json::makeInt(dur));
+                telim::Json file = telim::Json::makeObj();
+                file.set("@type", telim::Json::makeStr("file"));
+                file.set("id", telim::Json::makeInt(0));
+                std::error_code ec;
+                file.set("size", telim::Json::makeInt(
+                                     (int64_t)std::filesystem::file_size(path, ec)));
+                telim::Json local = telim::Json::makeObj();
+                local.set("@type", telim::Json::makeStr("localFile"));
+                local.set("path", telim::Json::makeStr(path));
+                local.set("is_downloading_completed",
+                          telim::Json::makeBool(true));
+                file.set("local", local);
+                video.set("file", file);
+                content.set("video", video);
+            }
+            s.set("content", content);
+            g_session.applyStory(-2, s);
+        };
+        mockStory(1, "storyContentPhoto", F + "photo.png",
+                  "Morning story", 640, 480, 0);
+        mockStory(2, "storyContentVideo", F + "video.mp4",
+                  "Three-second clip", 320, 240, 3);
+    }
 }
 
 int g_selected = 1;  // Alice (mock) / first chat (live)
@@ -243,6 +431,28 @@ int64_t g_pendingSelectChatId = 0;  // select once it arrives (new chat)
 fluid::ChatFilter g_lastSyncedFilter = fluid::ChatFilter::All;
 bool g_dialogsFilterSynced = false;
 
+// ---------------------------------------------------------------- P2 media state
+// Audio engine (shared by the player bar, the voice rows and the
+// video player's audio chunks), media viewer, stories viewer, player
+// bar, and the photo editor (one open editor at a time).
+telim::media::AudioEngine g_audio;
+telim::ui::mediaviewer::ViewerState g_viewer;
+telim::ui::stories::StoriesState g_stories;
+telim::ui::playerbar::PlayerBarState g_playerBar;
+std::optional<telim::editor::EditorState> g_editor;
+std::string g_editorPath;  // file the open editor is editing
+bool g_storiesDirty = false;  // a StoryUpdated event arrived: rebuild items
+// Thumbnail texture cache: local path -> cui_texture. cui_image_load
+// decodes from disk on every call, so the cache is load-once (capped
+// at 64 entries; the oldest entry is evicted). Textures live for the
+// process lifetime of the CUI context.
+std::map<std::string, cui_texture> g_thumbCache;
+// Inspector shared-media request state (live mode): the (chat, tab)
+// already requested, and the entries built for the current frame.
+int64_t g_sharedRequestedChat = 0;
+int g_sharedRequestedTab = -1;
+std::vector<fluid::FluidInspectorData::SharedMediaEntry> g_sharedEntries;
+
 // ---------------------------------------------------------------- Fluid state
 fluid::FluidState g_fluid;
 bool g_focusSearch = false;   // Ctrl+K: focus the chat search next frame
@@ -255,6 +465,8 @@ float g_savedChatRatio = -1;
 void activateMenuRow(cui_ctx *ui, const std::string &id);
 void handleTrayAction(cui_ctx *ui, const telim::tray::Action &a);
 void selectChat(int index);  // defined with the Fluid selection helpers
+void pumpStreamingDownloads();  // media helpers, defined below applyUpdates
+void openEditorForPath(const std::string &path);  // media helpers, below
 
 // ---------------------------------------------------------------- live mode state
 bool g_mock = false;
@@ -295,7 +507,6 @@ bool g_termsAgreed = false;        // registration terms agreed this run
 bool g_termsDeclineOpen = false;   // terms-decline second box
 bool g_termsDeleteOpen = false;    // terms-decline delete confirm
 bool g_logoutConfirmOpen = false;
-bool g_mainMenuOpen = false;
 bool g_lockSetupOpen = false;      // set-passcode dialog
 char g_newPasscode[128] = "";
 char g_passcodeTry[128] = "";
@@ -334,15 +545,6 @@ const Country kCountries[] = {
     {"South Africa", "+27"},
 };
 
-bool ci_contains(const std::string &hay, const std::string &needle) {
-    if (needle.empty()) return true;
-    std::string h = hay, n = needle;
-    std::transform(h.begin(), h.end(), h.begin(),
-                   [](unsigned char c) { return (char)std::tolower(c); });
-    std::transform(n.begin(), n.end(), n.begin(),
-                   [](unsigned char c) { return (char)std::tolower(c); });
-    return h.find(n) != std::string::npos;
-}
 
 void text(cui_ctx *ui, const char *s, cui_font font, float size, cui_color color,
           bool nowrap, cui_size width) {
@@ -403,6 +605,9 @@ void applyUpdates(const std::vector<Json> &updates) {
         rest.push_back(frame);
     }
     if (!rest.empty()) g_api.handleUpdates(rest, g_selectedChatId);
+    // Live streaming: deliver newly-landed download ranges to the
+    // media viewer's player (see pumpStreamingDownloads).
+    pumpStreamingDownloads();
     if (g_selectedChatId != 0) {
         int idx = findChatIndex(g_selectedChatId);
         if (idx >= 0) g_selected = idx;
@@ -416,6 +621,320 @@ void applyUpdates(const std::vector<Json> &updates) {
             g_fluid.singleShowChat = true;
         }
     }
+}
+
+// ------------------------------------------------------------- media helpers (P2)
+// Thumbnail texture cache: load once per path (cui_image_load
+// decodes from disk on every call). Falls back to the FFmpeg decoder
+// for formats CUI cannot load (GIF first frame, WebP, ...).
+cui_texture thumbnailTexture(cui_ctx *ui, const std::string &path) {
+    if (path.empty()) return 0;
+    auto it = g_thumbCache.find(path);
+    if (it != g_thumbCache.end()) return it->second;
+    if (g_thumbCache.size() >= 64) {
+        auto first = g_thumbCache.begin();
+        cui_image_destroy(ui, first->second);
+        g_thumbCache.erase(first);
+    }
+    int w = 0, h = 0;
+    cui_texture t = cui_image_load(ui, path.c_str(), &w, &h);
+    if (!t) {
+        telim::media::Image img;
+        if (telim::media::decodeImageFile(path, img))
+            t = cui_image_create(ui, img.w, img.h, img.rgba.data());
+    }
+    if (t) g_thumbCache[path] = t;
+    return t;
+}
+
+// History thumbnail callback: the message's thumbnail file first,
+// the main file when there is none.
+cui_texture historyThumbnail(cui_ctx *ui, const telim::data::Message &m) {
+    std::string path;
+    if (!m.media.thumbLocalPath.empty()) path = m.media.thumbLocalPath;
+    else if (m.media.isLocal) path = m.media.localPath;
+    return thumbnailTexture(ui, path);
+}
+
+void openViewerForMessage(const telim::data::Message &m) {
+    std::vector<telim::ui::mediaviewer::ViewerItem> album;
+    int index = 0;
+    if (const telim::data::Chat *c = g_session.chat(m.chatId)) {
+        for (const auto &msg : c->messages) {
+            if (!msg.hasMedia()) continue;
+            if (msg.id == m.id) index = (int)album.size();
+            album.push_back(telim::ui::mediaviewer::fromMessage(msg));
+        }
+    }
+    if (album.empty())
+        album.push_back(telim::ui::mediaviewer::fromMessage(m));
+    g_viewer.onForward = [](int64_t, int64_t messageId) {
+        g_forwardMessageId = messageId;
+        g_forwardBoxOpen = true;
+    };
+    g_viewer.onDelete = [](int64_t, int64_t messageId) {
+        g_pendingDeleteMessageId = messageId;
+        g_deleteConfirmOpen = true;
+    };
+    g_viewer.onGoToMessage = [](int64_t chatId, int64_t) {
+        int idx = findChatIndex(chatId);
+        if (idx >= 0) selectChat(idx);
+        telim::ui::mediaviewer::closeViewer(g_viewer);
+    };
+    g_viewer.onEdit = [](const telim::ui::mediaviewer::ViewerItem &item) {
+        openEditorForPath(item.path);
+    };
+    if (!g_mock && m.media.fileId != 0) {
+        // Live streaming: the fetch handler issues downloadFile for
+        // the range; pumpStreamingDownloads() (below) reads the
+        // landed bytes out of the TDLib cache file and delivers them
+        // to the player. Mock mode opens local files directly.
+        int32_t fid = m.media.fileId;
+        g_viewer.fetchFn = [fid](int64_t offset, int64_t limit,
+                                 int32_t priority) {
+            g_api.files().downloadFile(fid, priority, offset, limit, false);
+        };
+    } else {
+        g_viewer.fetchFn = nullptr;
+    }
+    telim::ui::mediaviewer::openViewer(
+        g_viewer, telim::ui::mediaviewer::fromMessage(m), std::move(album),
+        index);
+}
+
+void playVoiceMessage(const telim::data::Message &m) {
+    if (!m.media.isLocal || m.media.localPath.empty()) {
+        if (!g_mock && m.media.fileId != 0)
+            g_api.files().downloadFile(m.media.fileId, 16, 0, 0, false);
+        return;
+    }
+    if (m.isAudio()) {
+        // Songs play through the player bar: the queue is this chat's
+        // audio messages, starting at this one.
+        std::vector<telim::ui::playerbar::TrackItem> queue;
+        int start = 0;
+        if (const telim::data::Chat *c = g_session.chat(m.chatId)) {
+            for (const auto &msg : c->messages) {
+                if (!msg.isAudio() || !msg.media.isLocal) continue;
+                if (msg.id == m.id) start = (int)queue.size();
+                telim::ui::playerbar::TrackItem t;
+                t.title = msg.media.fileName.empty()
+                              ? (msg.media.title.empty() ? "Audio"
+                                                        : msg.media.title)
+                              : msg.media.fileName;
+                t.artist = msg.media.performer;
+                t.path = msg.media.localPath;
+                t.chatId = msg.chatId;
+                t.messageId = msg.id;
+                t.duration = msg.media.duration;
+                t.fileId = msg.media.fileId;
+                queue.push_back(t);
+            }
+        }
+        if (queue.empty()) {
+            telim::ui::playerbar::TrackItem t;
+            t.title = m.media.fileName;
+            t.artist = m.media.performer;
+            t.path = m.media.localPath;
+            t.chatId = m.chatId;
+            t.messageId = m.id;
+            t.duration = m.media.duration;
+            queue.push_back(t);
+        }
+        telim::ui::playerbar::playQueue(g_playerBar, std::move(queue),
+                                        start, g_audio);
+    } else {
+        telim::media::TrackInfo info;
+        info.title = "Voice message";
+        info.duration = m.media.duration;
+        info.messageId = m.id;
+        info.chatId = m.chatId;
+        g_audio.playFile(telim::media::AudioSlot::Voice, m.media.localPath,
+                         info, 0);
+    }
+}
+
+void downloadMessageMedia(const telim::data::Message &m) {
+    if (g_mock) return;  // mock files are already local
+    if (m.media.fileId != 0)
+        g_api.files().downloadFile(m.media.fileId, 16, 0, 0, false);
+}
+
+// Live range watcher: TDLib's downloadFile(offset, limit) writes the
+// range into the cache file, but the JSON `file` object only reports
+// the contiguous downloaded prefix (downloaded_prefix_size) — not
+// which ranges landed. A range is delivered to the player once the
+// prefix covers its end; ranges beyond the prefix stay in flight and
+// the player shows its waiting spinner meanwhile. This is the
+// documented limitation of range-priority loading over TDLib
+// (streaming.h): out-of-order ranges wait for the prefix to catch up.
+void pumpStreamingDownloads() {
+    if (g_mock || !g_viewer.player || g_viewer.item.isLocal) return;
+    const telim::data::Session::FileProgress *prog =
+        g_session.fileProgress(g_viewer.item.fileId);
+    if (!prog || prog->localPath.empty()) return;
+    for (const auto &r : g_viewer.player->inFlightRanges()) {
+        if (prog->downloadedPrefixSize < r.end) continue;
+        std::ifstream in(prog->localPath, std::ios::binary);
+        if (!in) continue;
+        in.seekg(r.begin);
+        std::vector<uint8_t> bytes((size_t)r.size());
+        in.read(reinterpret_cast<char *>(bytes.data()),
+                (std::streamsize)bytes.size());
+        if (in.gcount() != (std::streamsize)bytes.size()) continue;
+        g_viewer.player->deliverRange(r.begin, bytes.data(), bytes.size());
+    }
+}
+
+void openStoriesForChat(int64_t chatId) {
+    const telim::data::Chat *chat = g_session.chat(chatId);
+    std::string name = chat ? chat->title : "";
+    std::vector<telim::ui::stories::StoryItem> items;
+    for (const auto &s : g_session.storiesForChat(chatId)) {
+        telim::ui::stories::StoryItem it;
+        it.id = s.id;
+        it.chatId = chatId;
+        it.posterName = name;
+        it.mediaKind = s.mediaKind == "Video" ? "video" : "photo";
+        it.path = s.localPath;
+        it.caption = s.caption;
+        it.width = s.width;
+        it.height = s.height;
+        it.duration = s.duration;
+        it.isLocal = s.isLocal;
+        it.isRead = s.isRead;
+        it.expiresAt = s.expiresAt;
+        it.fileId = s.fileId;
+        it.size = s.size;
+        it.canBeReplied = true;
+        items.push_back(it);
+    }
+    if (items.empty()) return;  // no active stories: no viewer, no toast spam
+    if (!g_mock) {
+        // Fetch the full story media for items that are header-only.
+        for (const auto &it : items)
+            if (!it.isLocal) g_api.requestStory(chatId, it.id);
+    }
+    telim::ui::stories::openStories(g_stories, std::move(items), 0);
+}
+
+// Rebuild the stories viewer's items from the Session (after a
+// StoryUpdated event: a getStory response landed). Keeps the index.
+void refreshStoriesItems() {
+    if (!g_stories.open || g_stories.stories.empty()) return;
+    int64_t chatId = g_stories.stories[0].chatId;
+    int index = g_stories.index;
+    const telim::data::Chat *chat = g_session.chat(chatId);
+    std::string name = chat ? chat->title : "";
+    std::vector<telim::ui::stories::StoryItem> items;
+    for (const auto &s : g_session.storiesForChat(chatId)) {
+        telim::ui::stories::StoryItem it;
+        it.id = s.id;
+        it.chatId = chatId;
+        it.posterName = name;
+        it.mediaKind = s.mediaKind == "Video" ? "video" : "photo";
+        it.path = s.localPath;
+        it.caption = s.caption;
+        it.width = s.width;
+        it.height = s.height;
+        it.duration = s.duration;
+        it.isLocal = s.isLocal;
+        it.isRead = s.isRead;
+        it.expiresAt = s.expiresAt;
+        it.fileId = s.fileId;
+        it.size = s.size;
+        it.canBeReplied = true;
+        items.push_back(it);
+    }
+    if (items.empty()) return;
+    g_stories.stories = std::move(items);
+    if (index >= (int)g_stories.stories.size()) index = 0;
+    g_stories.index = index;
+    g_stories.loaded = false;
+    g_stories.error.clear();
+}
+
+// Inspector shared-media entries for one (chat, tab). Live mode
+// requests the tab once per (chat, tab) and reads
+// Session::sharedMedia; mock mode filters the chat window.
+void buildInspectorSharedMedia(cui_ctx *ui, int64_t chatId, int tab) {
+    g_sharedEntries.clear();
+    auto addEntry = [&](const telim::data::Message &m) {
+        fluid::FluidInspectorData::SharedMediaEntry e;
+        e.messageId = m.id;
+        e.kind = m.media.kind;
+        e.title = m.media.fileName.empty()
+                      ? (m.media.caption.empty() ? m.media.kind
+                                                 : m.media.caption)
+                      : m.media.fileName;
+        e.localPath = m.media.localPath;
+        e.isLocal = m.media.isLocal;
+        e.size = m.media.size;
+        e.duration = m.media.duration;
+        std::string thumbPath = !m.media.thumbLocalPath.empty()
+                                    ? m.media.thumbLocalPath
+                                    : (m.media.isLocal ? m.media.localPath
+                                                       : std::string());
+        if (m.isPhoto() || m.isVideo())
+            e.thumb = thumbnailTexture(ui, thumbPath);
+        g_sharedEntries.push_back(std::move(e));
+    };
+    if (g_mock) {
+        const telim::data::Chat *chat = g_session.chat(chatId);
+        if (!chat) return;
+        for (const auto &m : chat->messages) {
+            if (!m.hasMedia()) continue;
+            bool match =
+                (tab == 0 && (m.isPhoto() || m.isVideo())) ||
+                (tab == 1 && m.media.kind == "document") ||
+                (tab == 2 && false) ||  // links: no URL messages in mock
+                (tab == 3 && m.isVoice());
+            if (match) addEntry(m);
+        }
+        return;
+    }
+    if (g_sharedRequestedChat != chatId || g_sharedRequestedTab != tab) {
+        g_sharedRequestedChat = chatId;
+        g_sharedRequestedTab = tab;
+        g_api.requestSharedMedia(chatId, tab, 50);
+    }
+    for (const auto &m : g_session.sharedMedia(chatId, tab)) addEntry(m);
+}
+
+// Open the viewer for a shared-media entry the inspector reported
+// as clicked. Live mode looks the message up in
+// Session::sharedMedia; mock mode looks it up in the chat window.
+void openSharedMediaMessage(int64_t chatId, int tab, int64_t messageId) {
+    if (!g_mock) {
+        for (const auto &m : g_session.sharedMedia(chatId, tab)) {
+            if (m.id == messageId) {
+                openViewerForMessage(m);
+                return;
+            }
+        }
+        return;
+    }
+    if (const telim::data::Chat *c = g_session.chat(chatId)) {
+        for (const auto &m : c->messages) {
+            if (m.id == messageId) {
+                openViewerForMessage(m);
+                return;
+            }
+        }
+    }
+}
+
+// Open the photo editor for a local image file.
+void openEditorForPath(const std::string &path) {
+    telim::media::Image img;
+    if (!telim::media::decodeImageFile(path, img)) return;
+    telim::editor::Image eimg;
+    eimg.w = img.w;
+    eimg.h = img.h;
+    eimg.rgba = std::move(img.rgba);
+    g_editor = telim::editor::makeEditorState(eimg);
+    g_editor->hasSaveButton = true;
+    g_editorPath = path;
 }
 
 void restartClient() {
@@ -707,6 +1226,37 @@ void executeKeyboardAction(cui_ctx *ui,
 // Modal overlays owned by main.cpp: the PeerListBox flows (forward,
 // new chat) and the delete-message confirm box. Drawn once per frame
 // at the end of draw_chat_layout, so they render in both panes.
+// P2 media: the photo editor is a full-screen layer (editor.md §2.1),
+// not a dialog — frame() draws it instead of the chat layout (see the
+// note there). On Done/Cancel it saves the result back over the source
+// file and closes.
+void handleEditorOverlay(cui_ctx *ui) {
+    if (!g_editor) return;
+    if (telim::editor::drawPhotoEditor(ui, *g_editor)) {
+        if (g_editor->ok && !g_editorPath.empty()) {
+            // Save the edited result back over the source file:
+            // PNG-encode via the FFmpeg wrapper, then write the bytes out.
+            telim::media::Image out;
+            out.w = g_editor->result.w;
+            out.h = g_editor->result.h;
+            out.rgba = g_editor->result.rgba;
+            std::vector<uint8_t> png;
+            bool saved = false;
+            if (telim::media::encodePng(out, png)) {
+                std::ofstream f(g_editorPath, std::ios::binary);
+                if (f) {
+                    f.write(reinterpret_cast<const char *>(png.data()),
+                            (std::streamsize)png.size());
+                    saved = f.good();
+                }
+            }
+            cui_toast_ex(ui, saved ? "Photo saved" : "Save failed", nullptr);
+        }
+        g_editor.reset();
+        g_editorPath.clear();
+    }
+}
+
 void drawOverlayBoxes(cui_ctx *ui) {
     if (g_forwardBoxOpen) {
         telim::boxes::PeerListBoxOpts opts;
@@ -807,6 +1357,24 @@ void drawOverlayBoxes(cui_ctx *ui) {
             g_pendingDeleteMessageId = 0;
             g_deleteConfirmOpen = false;
         }
+    }
+    // P2 media overlays: the media viewer (photo/video/audio/document)
+    // and the stories viewer. The viewer gets the live ApiWrap (null in
+    // mock mode — local files only). The photo editor is NOT drawn here:
+    // it is a full-screen layer handled by frame() (see handleEditorOverlay
+    // above) — drawing it at the end of the flow only gave it the leftover
+    // strip below the body.
+    if (g_storiesDirty) {
+        g_storiesDirty = false;
+        refreshStoriesItems();
+    }
+    if (g_viewer.open) {
+        telim::ui::mediaviewer::drawMediaViewer(
+            ui, g_viewer, g_audio, g_mock ? nullptr : &g_api);
+    }
+    if (g_stories.open) {
+        telim::ui::stories::drawStoriesViewer(
+            ui, g_stories, g_mock ? nullptr : &g_api);
     }
 }
 
@@ -1112,6 +1680,14 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
     bo.tooltip = "Video call (P3)";
     if (cui_icon_button_ex(ui, CUI_ICON_VIDEO, &bo))
         cui_toast_ex(ui, "Video calls arrive in P3", nullptr);
+    // P2 media: open the chat's active stories. Live mode asks TDLib
+    // for the active list first (the response lands in the Session);
+    // mock mode opens the seeded stories directly.
+    bo.tooltip = "Stories";
+    if (cui_icon_button_ex(ui, CUI_ICON_IMAGE, &bo)) {
+        if (!g_mock) g_api.stories().getChatActiveStories(chat.id);
+        openStoriesForChat(chat.id);
+    }
     bo.tooltip = "Toggle info panel";
     bo.selected = g_fluid.inspectorOpen;
     if (cui_icon_button_ex(ui, CUI_ICON_PANEL_LEFT, &bo)) {
@@ -1143,11 +1719,20 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
                 d.status = chat.status.c_str();
                 d.avatarName = chat.title.c_str();
                 d.hasChat = true;
+                buildInspectorSharedMedia(ui, chat.id, g_fluid.inspectorTab);
+                d.sharedMedia = &g_sharedEntries;
+                d.sharedMediaLoading =
+                    !g_mock &&
+                    !g_session.sharedMediaLoaded(chat.id,
+                                                 g_fluid.inspectorTab);
                 if (fluid::fluid_draw_inspector(ui, d, g_fluid.inspectorTab)) {
                     g_fluid.inspectorOpen = false;
                     g_fluid.save();
                     cui_popover_close(ui, "inspector-popover");
                 }
+                if (d.clickedSharedMediaId != 0)
+                    openSharedMediaMessage(chat.id, g_fluid.inspectorTab,
+                                           d.clickedSharedMediaId);
                 cui_popover_end(ui);
             }
         }
@@ -1227,12 +1812,38 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
                                                     action.retryMessageId);
         if (m) sendTextOrMock(chat.id, m->text, 0);
     }
+    // P2 media actions: open the viewer, play a voice/audio message,
+    // or start a download for a not-yet-downloaded file.
+    auto findActionMessage = [&](int64_t id) -> const telim::data::Message * {
+        if (const telim::data::Chat *c = g_session.chat(chat.id))
+            return telim::history::findMessageInWindow(*c, id);
+        return nullptr;
+    };
+    if (action.openMediaMessageId != 0) {
+        if (const telim::data::Message *m =
+                findActionMessage(action.openMediaMessageId))
+            openViewerForMessage(*m);
+    }
+    if (action.playVoiceMessageId != 0) {
+        if (const telim::data::Message *m =
+                findActionMessage(action.playVoiceMessageId))
+            playVoiceMessage(*m);
+    }
+    if (action.downloadMediaMessageId != 0) {
+        if (const telim::data::Message *m =
+                findActionMessage(action.downloadMediaMessageId))
+            downloadMessageMedia(*m);
+    }
     if (action.menuAction != 0 && action.contextMenuMessageId != 0)
         executeMessageMenuAction(ui, action.menuAction, chat.id,
                                  action.contextMenuMessageId);
     if (action.keyboardAction.pressed)
         executeKeyboardAction(ui, action.keyboardAction, chat.id,
                               action.keyboardMessageId);
+    // P2 media: player bar above the composer, and the PiP panel
+    // (in-window, keeps playing while browsing) above it.
+    telim::ui::mediaviewer::drawPipPanel(ui, g_viewer, g_audio);
+    telim::ui::playerbar::drawPlayerBar(ui, g_playerBar, g_audio);
     cui_box_end(ui);  // col
 }
 
@@ -1255,8 +1866,19 @@ void draw_inspector_column(cui_ctx *ui) {
         d.status = chat.status.c_str();
         d.avatarName = chat.title.c_str();
         d.hasChat = true;
+        // P2 media: shared-media entries for the active tab. Live mode
+        // requests the tab once per (chat, tab); the loading state is
+        // honest (no data yet, request in flight).
+        buildInspectorSharedMedia(ui, chat.id, g_fluid.inspectorTab);
+        d.sharedMedia = &g_sharedEntries;
+        d.sharedMediaLoading =
+            !g_mock && !g_session.sharedMediaLoaded(chat.id,
+                                                    g_fluid.inspectorTab);
         if (fluid::fluid_draw_inspector(ui, d, g_fluid.inspectorTab))
             toggleInspector();
+        if (d.clickedSharedMediaId != 0)
+            openSharedMediaMessage(chat.id, g_fluid.inspectorTab,
+                                   d.clickedSharedMediaId);
     }
     cui_box_end(ui);
 }
@@ -2187,6 +2809,17 @@ void frame(cui_ctx *ui, void *) {
     root.bg = CUI_COLOR_BACKGROUND;
     cui_column_begin(ui, &root);
 
+    // P2 media: the photo editor is a full-screen layer, drawn instead
+    // of the chat layout (not after it — as a flow child at the end of
+    // the frame its CUI_FILL column only got the leftover strip below
+    // the body, so the editor appeared as a bottom band). TDLib updates
+    // pause while it is open and resume when it closes.
+    if (g_editor) {
+        handleEditorOverlay(ui);
+        cui_box_end(ui);  // root
+        return;
+    }
+
     draw_titlebar(ui);
 
     // Backstop (runs in mock and live mode alike): the initial
@@ -2339,8 +2972,50 @@ int main(int argc, char **argv) {
         g_mockLoginScreen = ls;
     // Mock dev data: two pinned chats so the PINNED section is visible.
     seedMockData();
+    // P2 media: history thumbnail callback (cached textures) and the
+    // stories refresh flag (a getStory response rebuilds the viewer).
+    g_historyState.mediaThumbnailFor = historyThumbnail;
+    g_session.bus().subscribe([](const telim::data::Event &e) {
+        if (e.type == telim::data::EventType::StoryUpdated)
+            g_storiesDirty = true;
+    });
+    g_audio.init();
     for (int i = 1; i < argc; i++)
         if (std::strcmp(argv[i], "--mock") == 0) g_mock = true;
+    // Dev overrides for screenshots (mock mode):
+    // TELIM_DEBUG_CHAT=<index> selects a chat at startup,
+    // TELIM_DEBUG_INSPECTOR=1 opens the info panel,
+    // TELIM_DEBUG_TAB=<0-3> picks the shared-media tab,
+    // TELIM_DEBUG_VIEWER=photo|video|audio|voice|document|stories|
+    //   editor opens that media UI at startup (Media chat / Alice's
+    //   stories / the photo fixture).
+    if (const char *dc = std::getenv("TELIM_DEBUG_CHAT")) {
+        int idx = std::atoi(dc);
+        if (idx >= 0 && idx < (int)g_session.chats().size()) selectChat(idx);
+    }
+    if (const char *di = std::getenv("TELIM_DEBUG_INSPECTOR")) {
+        if (std::atoi(di) != 0) g_fluid.inspectorOpen = true;
+    }
+    if (const char *dt = std::getenv("TELIM_DEBUG_TAB")) {
+        int tab = std::atoi(dt);
+        if (tab >= 0 && tab < 4) g_fluid.inspectorTab = tab;
+    }
+    if (const char *dv = std::getenv("TELIM_DEBUG_VIEWER")) {
+        std::string v = dv;
+        if (v == "stories") {
+            openStoriesForChat(-2);  // Alice's seeded stories
+        } else if (v == "editor") {
+            if (!g_fixturesDir.empty())
+                openEditorForPath(g_fixturesDir + "/photo.png");
+        } else if (const telim::data::Chat *c = g_session.chat(-11)) {
+            for (const auto &m : c->messages) {
+                if (m.media.kind == v) {
+                    openViewerForMessage(m);
+                    break;
+                }
+            }
+        }
+    }
     cui_app_desc desc{};
     desc.title = "Telim";
     desc.width = 1440;   // Fluid reference size
@@ -2381,5 +3056,12 @@ int main(int argc, char **argv) {
     // teardown (its ClientManager can be destroyed first, and a
     // td_receive racing that destruction aborts/segfaults the process).
     g_td.stop();
+    // Same for the audio engine: its playback thread is a TU static in
+    // audio.cpp, and if that static's destructor runs before
+    // ~AudioEngine, the joinable thread is destroyed and std::terminate
+    // fires (seen in the video-viewer screenshot run, 9 Dec 2026 —
+    // video audio feeds the engine via feedChunk, so the thread was
+    // running; photo/editor runs never start it and never crashed).
+    g_audio.shutdown();
     return rc;
 }

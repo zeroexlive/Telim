@@ -1,0 +1,2 @@
+Telim test document.
+A plain-text file attached to a mock message.

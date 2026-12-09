@@ -137,6 +137,7 @@ public:
     api::StoriesManager &stories() { return *stories_; }
     api::BotsManager &bots() { return *bots_; }
     api::ReactionsManager &reactions() { return *reactions_; }
+    api::FilesManager &files() { return *files_; }
 
     data::Session &session() { return session_; }
     TdClient &client() { return td_; }
@@ -179,6 +180,14 @@ public:
     int64_t searchChatMessages(int64_t chatId, const std::string &query,
                                const std::string &filterType,
                                int64_t fromMessageId, int limit);
+    // Shared-media search for one inspector tab (0 = PhotoAndVideo,
+    // 1 = Document, 2 = Url, 3 = VoiceAndVideoNote). Empty query lists
+    // all matching messages, newest first. Results arrive as
+    // foundChatMessages and land in Session::sharedMedia (tab index).
+    int64_t requestSharedMedia(int64_t chatId, int tab, int limit = 50);
+    // Fetch one full story (getStory): the response lands in
+    // Session::applyStory via the "story" branch of handleUpdates.
+    int64_t requestStory(int64_t chatId, int32_t storyId);
     int64_t getChatPinnedMessage(int64_t chatId);
     int64_t getChatMessageCalendar(int64_t chatId,
                                    const std::string &filterType,
@@ -279,6 +288,7 @@ private:
     std::unique_ptr<api::StoriesManager> stories_;
     std::unique_ptr<api::BotsManager> bots_;
     std::unique_ptr<api::ReactionsManager> reactions_;
+    std::unique_ptr<api::FilesManager> files_;
 
     // @extra -> tag: "chats" | "chat" | "history:<id>" |
     // "album:<albumId>" | "send:<sendingId>" | "folder:<id>" | ...

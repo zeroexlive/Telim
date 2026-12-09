@@ -68,6 +68,148 @@ void text(cui_ctx *ui, const char *s, cui_font font, float size,
     cui_text_ex(ui, s, &o);
 }
 
+std::string fmtMediaSize(int64_t bytes) {
+    if (bytes < 1024) return std::to_string(bytes) + " B";
+    if (bytes < 1024 * 1024) {
+        char buf[32];
+        std::snprintf(buf, sizeof buf, "%.1f KB", bytes / 1024.0);
+        return buf;
+    }
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.1f MB", bytes / (1024.0 * 1024.0));
+    return buf;
+}
+
+std::string fmtMediaTime(int seconds) {
+    char buf[16];
+    std::snprintf(buf, sizeof buf, "%d:%02d", seconds / 60, seconds % 60);
+    return buf;
+}
+
+// Media attachment row for one message (P2 media tranche). Drawn
+// above the text bubble; the caption (if any) becomes the bubble
+// text, so a photo without a caption shows no bubble at all.
+void drawMediaAttachment(cui_ctx *ui, const data::Message &m,
+                         HistoryState &state, HistoryAction &action) {
+    const data::Message::Media &md = m.media;
+    if (md.kind == "photo" || md.kind == "video" || md.kind == "animation" ||
+        md.kind == "sticker" || md.kind == "videoNote") {
+        cui_texture tex = 0;
+        if (state.mediaThumbnailFor) tex = state.mediaThumbnailFor(ui, m);
+        if (tex) {
+            // Clickable thumbnail: a hoverable card reports clicks.
+            std::string cardId = "media-thumb-" + std::to_string(m.chatId) +
+                                 "-" + std::to_string(m.id);
+            cui_card_opts co{};
+            co.id = cardId.c_str();
+            co.hoverable = true;
+            co.muted = true;
+            co.width = CUI_PX(260);
+            int w = md.width > 0 ? md.width : 260;
+            int h = md.height > 0 ? md.height : 180;
+            co.height = CUI_PX(std::max(60.0f, std::min(220.0f, 260.0f * (float)h / (float)w)));
+            if (cui_card_begin(ui, &co)) action.openMediaMessageId = m.id;
+            cui_image_opts io{};
+            io.width = CUI_FILL;
+            io.height = CUI_FILL;
+            cui_image_ex(ui, tex, &io);
+            if (md.kind == "video" || md.kind == "animation" ||
+                md.kind == "videoNote") {
+                std::string dur = "▶ " + fmtMediaTime(md.duration);
+                text(ui, dur.c_str(), CUI_FONT_BODY, 12,
+                     CUI_COLOR_TEXT_SECONDARY, true, CUI_FILL);
+            }
+            cui_card_end(ui);
+        } else {
+            // Not downloaded (or no thumbnail): placeholder + download.
+            cui_box row{};
+            row.dir = CUI_ROW;
+            row.width = CUI_FILL;
+            row.gap = 8;
+            row.align = CUI_ALIGN_CENTER;
+            cui_row_begin(ui, &row);
+            std::string label = md.kind == "photo"    ? "Photo"
+                                : md.kind == "video"   ? "Video"
+                                : md.kind == "animation" ? "GIF"
+                                : md.kind == "sticker" ? "Sticker"
+                                : md.kind == "videoNote" ? "Video message"
+                                                        : "Media";
+            text(ui, label.c_str(), CUI_FONT_BODY, 12,
+                 CUI_COLOR_TEXT_SECONDARY, true, CUI_FIT);
+            if (md.size > 0)
+                text(ui, fmtMediaSize(md.size).c_str(), CUI_FONT_BODY, 12,
+                     CUI_COLOR_TEXT_SECONDARY, true, CUI_FIT);
+            if (md.isDownloadingActive && md.size > 0) {
+                cui_progress_opts po{};
+                cui_progress_ex(
+                    ui, (float)md.downloadedSize / (float)md.size, &po);
+                text(ui, "Downloading…", CUI_FONT_BODY, 12,
+                     CUI_COLOR_TEXT_SECONDARY, true, CUI_FIT);
+            } else {
+                cui_button_opts bo{};
+                bo.size = CUI_SIZE_SM;
+                if (cui_button_ex(ui, "Download", &bo))
+                    action.downloadMediaMessageId = m.id;
+            }
+            cui_box_end(ui);
+        }
+    } else if (md.kind == "voice" || md.kind == "audio") {
+        cui_box row{};
+        row.dir = CUI_ROW;
+        row.width = CUI_FILL;
+        row.gap = 8;
+        row.align = CUI_ALIGN_CENTER;
+        cui_row_begin(ui, &row);
+        cui_button_opts bo{};
+        bo.size = CUI_SIZE_SM;
+        if (cui_button_ex(ui, "▶", &bo)) action.playVoiceMessageId = m.id;
+        // Waveform: TDLib voice_note.waveform is 5-bit samples (0..31);
+        // songs without one get a flat placeholder.
+        std::vector<float> peaks;
+        peaks.reserve(md.waveform.empty() ? 40 : md.waveform.size());
+        if (md.waveform.empty()) {
+            peaks.assign(40, 0.3f);
+        } else {
+            for (uint8_t b : md.waveform) peaks.push_back(b / 31.0f);
+        }
+        float prog = 0;
+        cui_waveform_opts wo{};
+        wo.height = 32;
+        std::string waveId = "wave-" + std::to_string(m.id);
+        cui_waveform_ex(ui, waveId.c_str(), peaks.data(), (int)peaks.size(),
+                        &prog, &wo);
+        std::string label = fmtMediaTime(md.duration);
+        if (md.kind == "audio" && !md.title.empty()) label = md.title + " · " + label;
+        text(ui, label.c_str(), CUI_FONT_BODY, 12,
+             CUI_COLOR_TEXT_SECONDARY, true, CUI_FIT);
+        cui_box_end(ui);
+    } else if (md.kind == "document") {
+        cui_box row{};
+        row.dir = CUI_ROW;
+        row.width = CUI_FILL;
+        row.gap = 8;
+        row.align = CUI_ALIGN_CENTER;
+        cui_row_begin(ui, &row);
+        text(ui, "📄", CUI_FONT_BODY, 14, CUI_COLOR_TEXT_SECONDARY, true,
+             CUI_FIT);
+        std::string name = md.fileName.empty() ? "Document" : md.fileName;
+        text(ui, name.c_str(), CUI_FONT_BODY, 12, CUI_COLOR_FOREGROUND,
+             true, CUI_FILL);
+        if (md.size > 0)
+            text(ui, fmtMediaSize(md.size).c_str(), CUI_FONT_BODY, 12,
+                 CUI_COLOR_TEXT_SECONDARY, true, CUI_FIT);
+        cui_button_opts bo{};
+        bo.size = CUI_SIZE_SM;
+        if (md.isLocal) {
+            if (cui_button_ex(ui, "Open", &bo))
+                action.openMediaMessageId = m.id;
+        } else if (cui_button_ex(ui, "Download", &bo)) {
+            action.downloadMediaMessageId = m.id;
+        }
+        cui_box_end(ui);
+    }
+}
+
 }  // namespace
 
 std::string formatDayLabel(int64_t unixSeconds, int64_t nowUnixSeconds) {
@@ -366,17 +508,23 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
             text(ui, quote.c_str(), CUI_FONT_BODY, 11,
                  CUI_COLOR_TEXT_SECONDARY, true, CUI_FILL);
         }
-        std::string bubbleText = m.text;
+        // Media attachment (P2 tranche): thumbnail / waveform /
+        // document row above the bubble. The caption becomes the
+        // bubble text, so a photo without a caption shows no bubble.
+        if (m.hasMedia()) drawMediaAttachment(ui, m, state, action);
+        std::string bubbleText = m.hasMedia() ? m.media.caption : m.text;
         if (v.edited) bubbleText += " (edited)";
-        cui_chat_opts o{};
-        o.mine = m.mine;
-        o.author = (!m.mine && v.showSender) ? chat->title.c_str() : nullptr;
-        std::string msgTime = telim::displayTime(m.date);
-        o.time = msgTime.c_str();
-        o.status = (m.mine && v.lastInGroup) ? v.statusText.c_str() : nullptr;
-        o.grouped = v.grouped;
-        o.last_in_group = v.lastInGroup;
-        cui_chat_message_ex(ui, bubbleText.c_str(), &o);
+        if (!bubbleText.empty()) {
+            cui_chat_opts o{};
+            o.mine = m.mine;
+            o.author = (!m.mine && v.showSender) ? chat->title.c_str() : nullptr;
+            std::string msgTime = telim::displayTime(m.date);
+            o.time = msgTime.c_str();
+            o.status = (m.mine && v.lastInGroup) ? v.statusText.c_str() : nullptr;
+            o.grouped = v.grouped;
+            o.last_in_group = v.lastInGroup;
+            cui_chat_message_ex(ui, bubbleText.c_str(), &o);
+        }
         // Bot inline keyboard attached to this message
         // (chat_helpers): inert while offline (connected == false).
         {

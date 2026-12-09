@@ -522,6 +522,196 @@ bool Session::failLocalMessageBySendingId(int32_t sendingId,
     return failLocalMessage(it->second, error);
 }
 
+// ---------------------------------------------------------------- media parsing
+// All shapes below follow td_api.tl v1.8.71 (verified by grep, 9 Dec 2026):
+//   messagePhoto:3765  photo:photo sizes:photoSize photo:file
+//   messageVideo:3793  video:file thumbnail:thumbnail width height
+//     duration supports_streaming has_stickers is_secret
+//   messageDocument:3802  document:file thumbnail file_name mime_type
+//   messageAudio:3782  audio:file duration title performer
+//     album_cover_thumbnail
+//   messageVoiceNote:3808  voice_note:file duration waveform
+//   messageAnimation:3812  animation:file thumbnail width height
+//     duration mime_type file_name
+//   messageSticker:3787  sticker:file width height emoji is_animated
+//     is_video
+//   messageVideoNote:3837  video_note:file length duration is_secret
+//   file:1554  local:localFile remote:remoteFile
+//   thumbnail:1672  format:thumbnailFormat width height file
+//   minithumbnail:1550  width height data (bytes — not stored here; the
+//     smallest photoSize is used as the thumbnail instead)
+void parseTlFile(Message::Media &md, const Json &file) {
+    md.fileId = (int32_t)fieldInt(file, "id");
+    md.size = fieldInt(file, "size");
+    md.expectedSize = fieldInt(file, "expected_size");
+    md.downloadedSize = fieldInt(file, "downloaded_size");
+    md.isDownloadingActive = fieldBool(file, "is_downloading_active");
+    md.isDownloadingCompleted =
+        fieldBool(file, "is_downloading_completed");
+    md.isUploadingActive = fieldBool(file, "is_uploading_active");
+    const Json *local = file.find("local");
+    if (local && local->isObject()) {
+        md.localPath = fieldStr(*local, "path");
+        md.downloadedPrefixSize = fieldInt(*local, "downloaded_prefix_size");
+        md.isLocal = !md.localPath.empty() &&
+                     fieldBool(*local, "is_downloading_completed");
+    }
+    const Json *remote = file.find("remote");
+    if (remote && remote->isObject())
+        md.remoteId = fieldStr(*remote, "id");
+}
+
+void parseTlThumbnail(Message::Media &md, const Json &thumb) {
+    md.thumbWidth = (int)fieldInt(thumb, "width");
+    md.thumbHeight = (int)fieldInt(thumb, "height");
+    const Json *f = thumb.find("file");
+    if (!f || !f->isObject()) return;
+    md.thumbFileId = (int32_t)fieldInt(*f, "id");
+    md.thumbSize = fieldInt(*f, "size");
+    md.thumbDownloaded = fieldBool(*f, "is_downloading_completed");
+    const Json *local = f->find("local");
+    if (local && local->isObject())
+        md.thumbLocalPath = fieldStr(*local, "path");
+}
+
+// Pick a photoSize from a photo object: largest by area for the main
+// image, smallest for the thumbnail. The pointer borrows from the
+// parsed JSON tree and is only used inside parseMedia().
+const Json *pickPhotoSize(const Json &photo, bool largest) {
+    const Json *sizes = photo.find("sizes");
+    if (!sizes || !sizes->isArray()) return nullptr;
+    const Json *best = nullptr;
+    int64_t bestArea = largest ? -1 : INT64_MAX;
+    for (const Json &s : sizes->arr) {
+        if (!s.isObject()) continue;
+        int64_t area = fieldInt(s, "width") * fieldInt(s, "height");
+        if (largest ? area > bestArea : area < bestArea) {
+            bestArea = area;
+            best = &s;
+        }
+    }
+    return best;
+}
+
+void parseMedia(Message &out, const Json &content) {
+    Message::Media &md = out.media;
+    std::string t = content.tdType();
+    const Json *cap = content.find("caption");
+    if (cap && cap->isObject()) md.caption = fieldStr(*cap, "text");
+    auto objField = [&](const char *key) -> const Json * {
+        const Json *v = content.find(key);
+        return (v && v->isObject()) ? v : nullptr;
+    };
+    if (t == "messagePhoto") {
+        md.kind = "photo";
+        const Json *photo = objField("photo");
+        if (!photo) return;
+        if (const Json *best = pickPhotoSize(*photo, true)) {
+            md.width = (int)fieldInt(*best, "width");
+            md.height = (int)fieldInt(*best, "height");
+            const Json *f = best->find("photo");
+            if (f && f->isObject()) parseTlFile(md, *f);
+        }
+        if (const Json *small = pickPhotoSize(*photo, false)) {
+            const Json *f = small->find("photo");
+            if (f && f->isObject()) {
+                md.thumbWidth = (int)fieldInt(*small, "width");
+                md.thumbHeight = (int)fieldInt(*small, "height");
+                md.thumbFileId = (int32_t)fieldInt(*f, "id");
+                md.thumbSize = fieldInt(*f, "size");
+                md.thumbDownloaded =
+                    fieldBool(*f, "is_downloading_completed");
+                const Json *local = f->find("local");
+                if (local && local->isObject())
+                    md.thumbLocalPath = fieldStr(*local, "path");
+            }
+        }
+    } else if (t == "messageVideo") {
+        md.kind = "video";
+        const Json *video = objField("video");
+        if (!video) return;
+        const Json *f = video->find("file");
+        if (f && f->isObject()) parseTlFile(md, *f);
+        const Json *th = video->find("thumbnail");
+        if (th && th->isObject()) parseTlThumbnail(md, *th);
+        md.width = (int)fieldInt(*video, "width");
+        md.height = (int)fieldInt(*video, "height");
+        md.duration = (int)fieldInt(*video, "duration");
+        md.supportsStreaming = fieldBool(*video, "supports_streaming");
+        md.isSecret = fieldBool(*video, "is_secret");
+    } else if (t == "messageDocument") {
+        md.kind = "document";
+        const Json *doc = objField("document");
+        if (!doc) return;
+        const Json *f = doc->find("file");
+        if (f && f->isObject()) parseTlFile(md, *f);
+        const Json *th = doc->find("thumbnail");
+        if (th && th->isObject()) parseTlThumbnail(md, *th);
+        md.fileName = fieldStr(*doc, "file_name");
+        md.mimeType = fieldStr(*doc, "mime_type");
+    } else if (t == "messageAudio") {
+        md.kind = "audio";
+        const Json *audio = objField("audio");
+        if (!audio) return;
+        const Json *f = audio->find("file");
+        if (f && f->isObject()) parseTlFile(md, *f);
+        const Json *th = audio->find("album_cover_thumbnail");
+        if (th && th->isObject()) parseTlThumbnail(md, *th);
+        md.duration = (int)fieldInt(*audio, "duration");
+        md.title = fieldStr(*audio, "title");
+        md.performer = fieldStr(*audio, "performer");
+        md.mimeType = fieldStr(*audio, "mime_type");
+        md.fileName = fieldStr(*audio, "file_name");
+    } else if (t == "messageVoiceNote") {
+        md.kind = "voice";
+        const Json *vn = objField("voice_note");
+        if (!vn) return;
+        const Json *f = vn->find("file");
+        if (f && f->isObject()) parseTlFile(md, *f);
+        md.duration = (int)fieldInt(*vn, "duration");
+        md.mimeType = fieldStr(*vn, "mime_type");
+        const Json *wave = vn->find("waveform");
+        if (wave && wave->isString()) {
+            const std::string &w = wave->asString();
+            md.waveform.assign(w.begin(), w.end());
+        }
+    } else if (t == "messageAnimation") {
+        md.kind = "animation";
+        const Json *anim = objField("animation");
+        if (!anim) return;
+        const Json *f = anim->find("file");
+        if (f && f->isObject()) parseTlFile(md, *f);
+        const Json *th = anim->find("thumbnail");
+        if (th && th->isObject()) parseTlThumbnail(md, *th);
+        md.width = (int)fieldInt(*anim, "width");
+        md.height = (int)fieldInt(*anim, "height");
+        md.duration = (int)fieldInt(*anim, "duration");
+        md.mimeType = fieldStr(*anim, "mime_type");
+        md.fileName = fieldStr(*anim, "file_name");
+    } else if (t == "messageSticker") {
+        md.kind = "sticker";
+        const Json *st = objField("sticker");
+        if (!st) return;
+        const Json *f = st->find("file");
+        if (f && f->isObject()) parseTlFile(md, *f);
+        md.width = (int)fieldInt(*st, "width");
+        md.height = (int)fieldInt(*st, "height");
+        md.stickerEmoji = fieldStr(*st, "emoji");
+        md.isAnimatedSticker = fieldBool(*st, "is_animated");
+        md.isVideoSticker = fieldBool(*st, "is_video");
+    } else if (t == "messageVideoNote") {
+        md.kind = "videoNote";
+        const Json *vn = objField("video_note");
+        if (!vn) return;
+        const Json *f = vn->find("file");
+        if (f && f->isObject()) parseTlFile(md, *f);
+        md.width = md.height = (int)fieldInt(*vn, "length");
+        md.duration = (int)fieldInt(*vn, "duration");
+        md.isRound = true;
+        md.isSecret = fieldBool(*vn, "is_secret");
+    }
+}
+
 Message Session::messageFromTl(const Json &m) {
     Message out;
     out.id = fieldInt(m, "id");
@@ -541,6 +731,7 @@ Message Session::messageFromTl(const Json &m) {
     const Json *content = m.find("content");
     out.text = content ? messageContentText(*content) : "";
     out.kind = content ? content->tdType() : "";
+    if (content) parseMedia(out, *content);
     out.date = fieldInt(m, "date");
     const Json *reply = m.find("reply_to");
     if (reply && reply->isObject() &&
@@ -946,11 +1137,84 @@ void Session::applyActiveStories(int64_t chatId, const Json &activeStories) {
     bus_.publish(Event{EventType::StoryUpdated, chatId, 0, 0, ""});
 }
 
+void Session::applyStory(int64_t chatId, const Json &storyObj) {
+    Story s;
+    s.chatId = chatId;
+    s.id = (int32_t)fieldInt(storyObj, "id");
+    s.date = fieldInt(storyObj, "date");
+    s.expiresAt = fieldInt(storyObj, "expires_at");
+    s.isRead = false;
+    const Json *cap = storyObj.find("caption");
+    if (cap && cap->isObject()) s.caption = fieldStr(*cap, "text");
+    const Json *content = storyObj.find("content");
+    if (content && content->isObject()) {
+        std::string t = content->tdType();
+        if (t == "storyContentPhoto") {
+            s.mediaKind = "Photo";
+            const Json *photo = content->find("photo");
+            if (photo && photo->isObject()) {
+                if (const Json *best = pickPhotoSize(*photo, true)) {
+                    s.width = (int)fieldInt(*best, "width");
+                    s.height = (int)fieldInt(*best, "height");
+                    const Json *f = best->find("photo");
+                    if (f && f->isObject()) {
+                        s.fileId = (int32_t)fieldInt(*f, "id");
+                        s.size = fieldInt(*f, "size");
+                        const Json *local = f->find("local");
+                        if (local && local->isObject()) {
+                            s.localPath = fieldStr(*local, "path");
+                            s.isLocal =
+                                !s.localPath.empty() &&
+                                fieldBool(*local, "is_downloading_completed");
+                        }
+                    }
+                }
+            }
+        } else if (t == "storyContentVideo") {
+            s.mediaKind = "Video";
+            const Json *video = content->find("video");
+            if (video && video->isObject()) {
+                const Json *f = video->find("file");
+                if (f && f->isObject()) {
+                    s.fileId = (int32_t)fieldInt(*f, "id");
+                    s.size = fieldInt(*f, "size");
+                    const Json *local = f->find("local");
+                    if (local && local->isObject()) {
+                        s.localPath = fieldStr(*local, "path");
+                        s.isLocal =
+                            !s.localPath.empty() &&
+                            fieldBool(*local, "is_downloading_completed");
+                    }
+                }
+                s.width = (int)fieldInt(*video, "width");
+                s.height = (int)fieldInt(*video, "height");
+                s.duration = (int)fieldInt(*video, "duration");
+            }
+        }
+    }
+    if (s.id != 0) {
+        // Preserve isRead from the header-only entry, if any.
+        auto &byId = stories_[chatId];
+        auto old = byId.find(s.id);
+        if (old != byId.end()) s.isRead = old->second.isRead;
+        byId[s.id] = s;
+        bus_.publish(Event{EventType::StoryUpdated, chatId, s.id, 0, ""});
+    }
+}
+
 const Story *Session::story(int64_t chatId, int32_t storyId) const {
     auto it = stories_.find(chatId);
     if (it == stories_.end()) return nullptr;
     auto jt = it->second.find(storyId);
     return jt == it->second.end() ? nullptr : &jt->second;
+}
+
+std::vector<Story> Session::storiesForChat(int64_t chatId) const {
+    std::vector<Story> out;
+    auto it = stories_.find(chatId);
+    if (it == stories_.end()) return out;
+    for (const auto &kv : it->second) out.push_back(kv.second);
+    return out;
 }
 
 void Session::setStealthMode(int64_t enabledTill, int64_t cooldownTill) {
@@ -967,6 +1231,82 @@ void Session::setBotInfo(int64_t userId, BotInfo info) {
 const BotInfo *Session::botInfo(int64_t userId) const {
     auto it = bots_.find(userId);
     return it == bots_.end() ? nullptr : &it->second;
+}
+
+// ---------------------------------------------------------------- files / shared media
+void Session::applyFileUpdate(const Json &updateFile) {
+    const Json *file = updateFile.find("file");
+    if (!file || !file->isObject()) return;
+    FileProgress fp;
+    fp.fileId = (int32_t)fieldInt(*file, "id");
+    fp.size = fieldInt(*file, "size");
+    fp.downloadedSize = fieldInt(*file, "downloaded_size");
+    fp.isDownloadingActive = fieldBool(*file, "is_downloading_active");
+    fp.isDownloadingCompleted =
+        fieldBool(*file, "is_downloading_completed");
+    fp.isUploadingActive = fieldBool(*file, "is_uploading_active");
+    const Json *local = file->find("local");
+    if (local && local->isObject()) {
+        fp.localPath = fieldStr(*local, "path");
+        fp.downloadedPrefixSize =
+            fieldInt(*local, "downloaded_prefix_size");
+    }
+    fileProgress_[fp.fileId] = fp;
+    // Mirror the progress into any loaded message carrying this file so
+    // history rows and the viewer can read it from the model.
+    for (Chat &c : chats_) {
+        for (Message &m : c.messages) {
+            if (m.media.fileId == fp.fileId) {
+                m.media.downloadedSize = fp.downloadedSize;
+                m.media.downloadedPrefixSize = fp.downloadedPrefixSize;
+                m.media.isDownloadingActive = fp.isDownloadingActive;
+                m.media.isDownloadingCompleted =
+                    fp.isDownloadingCompleted;
+                m.media.isUploadingActive = fp.isUploadingActive;
+                if (!fp.localPath.empty()) {
+                    m.media.localPath = fp.localPath;
+                    m.media.isLocal = fp.isDownloadingCompleted;
+                }
+            }
+        }
+    }
+    bus_.publish(Event{EventType::FileUpdated, 0, fp.fileId, 0,
+                       fp.localPath});
+}
+
+const Session::FileProgress *Session::fileProgress(int32_t fileId) const {
+    auto it = fileProgress_.find(fileId);
+    return it == fileProgress_.end() ? nullptr : &it->second;
+}
+
+void Session::applySharedMedia(int64_t chatId, int tab,
+                               const Json &messages) {
+    auto &list = sharedMedia_[chatId][tab];
+    list.clear();
+    if (messages.isArray()) {
+        for (const Json &m : messages.arr) {
+            if (!m.isObject()) continue;
+            Message msg = messageFromTl(m);
+            if (msg.id != 0) list.push_back(std::move(msg));
+        }
+    }
+    bus_.publish(
+        Event{EventType::SharedMediaUpdated, chatId, tab, 0, ""});
+}
+
+const std::vector<Message> &Session::sharedMedia(int64_t chatId,
+                                                  int tab) const {
+    static const std::vector<Message> empty;
+    auto it = sharedMedia_.find(chatId);
+    if (it == sharedMedia_.end()) return empty;
+    auto jt = it->second.find(tab);
+    return jt == it->second.end() ? empty : jt->second;
+}
+
+bool Session::sharedMediaLoaded(int64_t chatId, int tab) const {
+    auto it = sharedMedia_.find(chatId);
+    if (it == sharedMedia_.end()) return false;
+    return it->second.find(tab) != it->second.end();
 }
 
 // ---------------------------------------------------------------- options

@@ -57,6 +57,26 @@ if(TELIM_ENABLE_TDLIB)
     target_compile_definitions(telim PRIVATE TELIM_ENABLE_TDLIB)
 endif()
 cui_app_target(telim)
+target_compile_options(telim PRIVATE -Wall -Wextra)
+
+# Media (P2 tranche): FFmpeg decode only, linked as a library — never
+# vendored (install: apt install libavformat-dev libavcodec-dev
+# libswscale-dev libswresample-dev libavfilter-dev libpulse-dev).
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(FFMPEG REQUIRED libavformat libavcodec libswscale
+                  libswresample libavfilter libavutil)
+pkg_check_modules(PULSE REQUIRED libpulse-simple)
+target_sources(telim PRIVATE
+               src/media/ffmpeg_util.cpp
+               src/media/streaming.cpp
+               src/media/audio.cpp
+               src/ui/media_viewer.cpp
+               src/ui/stories.cpp
+               src/ui/player_bar.cpp
+               src/ui/editor.cpp)
+target_include_directories(telim PRIVATE
+                           ${FFMPEG_INCLUDE_DIRS} ${PULSE_INCLUDE_DIRS})
+target_link_libraries(telim PRIVATE ${FFMPEG_LIBRARIES} ${PULSE_LIBRARIES})
 
 # Core-messaging sources (dialogs/history/chat_helpers/menu/PeerListBox).
 target_sources(telim PRIVATE
@@ -123,4 +143,29 @@ if(BUILD_TESTING)
         target_link_libraries(test_chat_helpers_boxes PRIVATE Td::TdJson)
     endif()
     add_test(NAME chat_helpers_boxes COMMAND test_chat_helpers_boxes)
+
+    # P2 media tests (no display needed; audio runs in silent mode
+    # when no PulseAudio server is reachable).
+    add_executable(test_media tests/test_media.cpp
+                   src/media/streaming.cpp src/media/audio.cpp
+                   src/media/ffmpeg_util.cpp)
+    target_include_directories(test_media PRIVATE src
+                               ${FFMPEG_INCLUDE_DIRS} ${PULSE_INCLUDE_DIRS})
+    target_compile_options(test_media PRIVATE -Wall -Wextra)
+    target_link_libraries(test_media PRIVATE ${FFMPEG_LIBRARIES}
+                          ${PULSE_LIBRARIES})
+    add_test(NAME media COMMAND test_media)
+
+    add_executable(test_ffmpeg tests/test_ffmpeg.cpp
+                   src/media/ffmpeg_util.cpp)
+    target_include_directories(test_ffmpeg PRIVATE src ${FFMPEG_INCLUDE_DIRS})
+    target_compile_options(test_ffmpeg PRIVATE -Wall -Wextra)
+    target_link_libraries(test_ffmpeg PRIVATE ${FFMPEG_LIBRARIES})
+    add_test(NAME ffmpeg COMMAND test_ffmpeg)
+
+    add_executable(test_editor tests/test_editor.cpp src/ui/editor.cpp)
+    target_include_directories(test_editor PRIVATE src)
+    target_compile_options(test_editor PRIVATE -Wall -Wextra)
+    target_link_libraries(test_editor PRIVATE cui::cui)
+    add_test(NAME editor COMMAND test_editor)
 endif()

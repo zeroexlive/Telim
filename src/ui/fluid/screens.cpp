@@ -45,7 +45,8 @@ const char *panelTitle(const char *kind) {
 
 }  // namespace
 
-bool fluid_draw_inspector(cui_ctx *ui, const FluidInspectorData &data, int &tab) {
+bool fluid_draw_inspector(cui_ctx *ui, FluidInspectorData &data, int &tab) {
+    data.clickedSharedMediaId = 0;
     bool close = false;
 
     // Panel header: title + close.
@@ -96,24 +97,86 @@ bool fluid_draw_inspector(cui_ctx *ui, const FluidInspectorData &data, int &tab)
 
     cui_separator(ui);
 
-    // Shared media tabs. P1 has no media index, so every tab is an
-    // honest empty state — never a fake grid.
+    // Shared media tabs. P2: real entries from the caller (Session::
+    // sharedMedia in live mode, the chat window in mock mode); honest
+    // empty states where the data is absent or still loading.
     text(ui, "Shared media", CUI_FONT_MEDIUM, 13, CUI_COLOR_FOREGROUND, true,
          CUI_FILL);
     const char *tabs[4] = { "Media", "Files", "Links", "Voice" };
     int clicked = fluid_tab_bar(ui, tabs, 4, tab);
     if (clicked >= 0) tab = clicked;
-    const char *emptyDesc = nullptr;
-    switch (tab) {
-        case 1: emptyDesc = "No shared files yet. File indexing arrives in P2."; break;
-        case 2: emptyDesc = "No shared links yet. Link indexing arrives in P2."; break;
-        case 3: emptyDesc = "No voice messages yet. Voice indexing arrives in P2."; break;
-        default: emptyDesc = "No shared media yet. Media loading arrives in P2."; break;
+    if (data.sharedMediaLoading) {
+        cui_spinner_opts so{};
+        cui_spinner_ex(ui, 20, &so);
+        text(ui, "Loading shared media…", CUI_FONT_BODY, 12,
+             CUI_COLOR_TEXT_SECONDARY, true, CUI_FILL);
+    } else if (data.sharedMedia && !data.sharedMedia->empty()) {
+        // Two-column thumbnail grid; click opens the viewer.
+        const auto &entries = *data.sharedMedia;
+        for (size_t i = 0; i < entries.size(); i += 2) {
+            cui_box row{};
+            row.dir = CUI_ROW;
+            row.width = CUI_FILL;
+            row.gap = 8;
+            cui_row_begin(ui, &row);
+            for (size_t j = i; j < i + 2 && j < entries.size(); j++) {
+                const FluidInspectorData::SharedMediaEntry &e = entries[j];
+                cui_box cell{};
+                cell.width = CUI_FILL;
+                cell.gap = 2;
+                cui_column_begin(ui, &cell);
+                if (e.thumb) {
+                    std::string cardId = "shared-thumb-" +
+                                         std::to_string(e.messageId);
+                    cui_card_opts co{};
+                    co.id = cardId.c_str();
+                    co.hoverable = true;
+                    co.muted = true;
+                    co.width = CUI_FILL;
+                    co.height = CUI_PX(110);
+                    if (cui_card_begin(ui, &co))
+                        data.clickedSharedMediaId = e.messageId;
+                    cui_image_opts io{};
+                    io.width = CUI_FILL;
+                    io.height = CUI_FILL;
+                    cui_image_ex(ui, e.thumb, &io);
+                    cui_card_end(ui);
+                } else {
+                    std::string label = e.kind == "document"  ? "Document"
+                                        : e.kind == "audio"    ? "Audio"
+                                        : e.kind == "voice"    ? "Voice"
+                                        : e.kind == "video"    ? "Video"
+                                        : e.kind == "photo"    ? "Photo"
+                                                               : "Media";
+                    cui_box ph{};
+                    ph.width = CUI_FILL;
+                    ph.height = CUI_PX(110);
+                    ph.align = CUI_ALIGN_CENTER;
+                    cui_column_begin(ui, &ph);
+                    text(ui, label.c_str(), CUI_FONT_BODY, 12,
+                         CUI_COLOR_TEXT_SECONDARY, true, CUI_FILL);
+                    cui_box_end(ui);
+                }
+                std::string title = e.title.empty() ? e.kind : e.title;
+                text(ui, title.c_str(), CUI_FONT_BODY, 11,
+                     CUI_COLOR_TEXT_SECONDARY, true, CUI_FILL);
+                cui_box_end(ui);  // cell
+            }
+            cui_box_end(ui);  // row
+        }
+    } else {
+        const char *emptyDesc = nullptr;
+        switch (tab) {
+            case 1: emptyDesc = "No shared files in this chat."; break;
+            case 2: emptyDesc = "No shared links in this chat."; break;
+            case 3: emptyDesc = "No voice messages in this chat."; break;
+            default: emptyDesc = "No shared media in this chat."; break;
+        }
+        cui_empty_opts eo{};
+        eo.icon = CUI_ICON_IMAGE;
+        eo.description = emptyDesc;
+        cui_empty_state_ex(ui, "Nothing here yet", &eo);
     }
-    cui_empty_opts eo{};
-    eo.icon = CUI_ICON_IMAGE;
-    eo.description = emptyDesc;
-    cui_empty_state_ex(ui, "Nothing here yet", &eo);
 
     cui_box_end(ui);  // col
     return close;
