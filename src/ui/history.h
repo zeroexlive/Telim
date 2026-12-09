@@ -138,12 +138,13 @@ struct HistoryState {
     bool connected = false;
     int64_t editingMessageId = 0;
     // In-chat search (completion tranche, history-part-view.md §5:
-    // searchChatMessages + jump-to-date/getChatHistoryCalendar —
-    // calendar jump is UNVERIFIED: getChatHistoryCalendar exists in
-    // ApiWrap but its filter semantics are unconfirmed, so Telim jumps
-    // by message id only) + jump-to-message state, shared by search
-    // results, the pinned bar and global-search rows.
+    // searchChatMessages + jump-to-date via getChatMessageCalendar —
+    // boxes-A: the calendar dialog lives in completion::CalendarState
+    // and jumps to the picked day's first message id) + jump-to-message
+    // state, shared by search results, the pinned bar and global-search
+    // rows.
     completion::ChatSearchState search;
+    completion::CalendarState calendar;  // jump-to-date dialog (boxes-A)
     int64_t searchChatId = 0;  // chat the search state belongs to
     int64_t jumpToMessageId = 0;  // pending scroll target (0 = none)
     int64_t highlightMessageId = 0;  // current jump/search target
@@ -223,6 +224,16 @@ struct HistoryAction {
     std::string gifResultId;
     int64_t gifQueryId = 0;
     int64_t gifBotUserId = 0;
+    // Boxes-A: a per-sticker cell pick (sticker file id + emoji, from
+    // the picker) and a saved-GIF pick (animation file id). main.cpp
+    // sends them via ApiWrap::sendSticker / sendAnimation (live) or a
+    // local echo (mock). A set-level pick (stickerFileId == 0) is not
+    // reported — the picker toasts about it instead.
+    bool stickerChosen = false;
+    int64_t stickerFileId = 0;
+    std::string stickerEmoji;
+    bool savedGifChosen = false;
+    int32_t savedGifFileId = 0;
 };
 
 // Draw the message list + composer for one chat: pinned-message bar at

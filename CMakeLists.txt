@@ -138,12 +138,23 @@ target_sources(telim PRIVATE
                src/news/news_requests.cpp
                src/ui/news.cpp)
 
+# Boxes B tranche (ringtones, account/self-destruction TTL, username,
+# translate, URL auth): per-feature TDLib managers (see managers.h)
+# + the five boxes (src/ui/boxes_b.cpp), wired into the settings
+# screens, the message context menu (Translate) and the loginUrl
+# inline-button flow in main.cpp.
+target_sources(telim PRIVATE src/ui/boxes_b.cpp)
+
 # Fluid Asset Pack v2: the pack's PNGs are binary and the snapshot push
 # carries text only, so a curated subset is embedded as base64 text in
 # the generated src/ui/fluid_assets_data.h (tools/generate_fluid_assets.py
 # regenerates it from the pack copy in the workspace). The loader below
 # decodes on demand and falls back to CUI glyphs when art is absent.
 target_sources(telim PRIVATE src/ui/fluid_assets.cpp)
+
+# Boxes group C: story boxes, reactions settings, star-gift /
+# sticker-creator clusters, select-future-owner box.
+target_sources(telim PRIVATE src/ui/boxes_c.cpp)
 
 # Tests — hand-compiled before this tranche; now CTest targets so
 # `ctest` in the build dir runs them all. Each test compiles the
@@ -247,6 +258,7 @@ if(BUILD_TESTING)
     add_executable(test_profiles_settings tests/test_profiles_settings.cpp
                    src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
                    src/data/settings_store.cpp src/ui/settings.cpp
+                   src/ui/boxes_b.cpp
                    src/ui/info_stats.cpp src/ui/history.cpp
                    src/ui/dialogs.cpp src/ui/shell.cpp src/ui/menu.cpp
                    src/ui/chat_helpers.cpp src/ui/completion.cpp
@@ -356,6 +368,7 @@ if(BUILD_TESTING)
     add_executable(test_statistics tests/test_statistics.cpp
                    src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
                    src/data/settings_store.cpp src/ui/settings.cpp
+                   src/ui/boxes_b.cpp
                    src/ui/info_stats.cpp src/ui/history.cpp
                    src/ui/dialogs.cpp src/ui/shell.cpp src/ui/menu.cpp
                    src/ui/chat_helpers.cpp src/ui/completion.cpp
@@ -453,6 +466,25 @@ if(BUILD_TESTING)
                           ${FFMPEG_LIBRARIES} ${PULSE_LIBRARIES})
     add_test(NAME completion_c COMMAND test_completion_c)
 
+    # Boxes-A: report-box result parsing + state machine, unpin
+    # (per-message pinned state + menu flip), saved GIFs plumbing,
+    # per-sticker cells, calendar-jump date math. Pure logic only.
+    add_executable(test_boxes_a tests/test_boxes_a.cpp
+                   src/ui/completion.cpp src/ui/boxes/peer_list_box.cpp
+                   src/ui/inline_bots.cpp src/ui/chat_helpers.cpp
+                   src/ui/history.cpp src/ui/dialogs.cpp src/ui/menu.cpp
+                   src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
+                   src/api/managers.cpp src/apiwrap/api_wrap.cpp
+                   src/tdlib_client.cpp src/ui/fluid/widgets.cpp
+                   src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp
+                   src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp)
+    target_include_directories(test_boxes_a PRIVATE src
+                               ${FFMPEG_INCLUDE_DIRS})
+    target_compile_options(test_boxes_a PRIVATE -Wall -Wextra)
+    target_link_libraries(test_boxes_a PRIVATE cui::cui
+                          ${FFMPEG_LIBRARIES})
+    add_test(NAME boxes_a COMMAND test_boxes_a)
+
     # Fluid Asset Pack v2: embedded-table catalogue, base64/PNG validity
     # of every entry (FFmpeg decode + dimensions), file-type mapping,
     # empty-state strings, brand/tray bytes, wallpaper ids. No display
@@ -465,4 +497,40 @@ if(BUILD_TESTING)
     target_link_libraries(test_fluid_assets PRIVATE cui::cui
                           ${FFMPEG_LIBRARIES})
     add_test(NAME fluid_assets COMMAND test_fluid_assets)
+
+    # Boxes B tranche: ringtones (parse/display-name/sound-id
+    # mapping), self-destruction TTL labels + option snapping,
+    # username local validation + check-result parsing + mock
+    # verdicts, translate request/response parsing + mock table +
+    # skip list, URL-auth LoginUrlInfo parsing + state machine.
+    # Pure logic — no display needed (render functions are
+    # link-checked via cui).
+    add_executable(test_boxes_b tests/test_boxes_b.cpp
+                   src/ui/boxes_b.cpp
+                   src/api/managers.cpp src/apiwrap/api_wrap.cpp
+                   src/data/model.cpp src/data/secret_chat.cpp
+                   src/data/profile.cpp src/tdlib_client.cpp)
+    target_include_directories(test_boxes_b PRIVATE src)
+    target_compile_options(test_boxes_b PRIVATE -Wall -Wextra)
+    target_link_libraries(test_boxes_b PRIVATE cui::cui)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_boxes_b PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME boxes_b COMMAND test_boxes_b)
+    # Boxes group C: story-draft/privacy state machines, reactions
+    # settings model, gift/creator request building, owner-transfer
+    # state machine. Pure logic — no display needed; rendering is
+    # verified by headless screenshots.
+    add_executable(test_boxes_c tests/test_boxes_c.cpp
+                   src/ui/boxes_c.cpp
+                   src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
+                   src/api/managers.cpp src/apiwrap/api_wrap.cpp
+                   src/tdlib_client.cpp)
+    target_include_directories(test_boxes_c PRIVATE src)
+    target_compile_options(test_boxes_c PRIVATE -Wall -Wextra)
+    target_link_libraries(test_boxes_c PRIVATE cui::cui)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_boxes_c PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME boxes_c COMMAND test_boxes_c)
 endif()

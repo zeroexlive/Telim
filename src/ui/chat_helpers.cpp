@@ -210,6 +210,86 @@ std::vector<data::StickerSet> filterMaskStickerSets(
     return out;
 }
 
+namespace {
+
+// Boxes-A: one sticker set as a header row plus its per-sticker cells.
+// A cell hands the caller the individual sticker (file id + emoji),
+// not just the set. Cells are capped at kMaxCellsPerSet with a "+N
+// more" note so a large pack does not flood the dialog. When a set
+// arrived without per-sticker data (empty `stickers` — e.g. from
+// getInstalledStickerSets, which returns headers only), the old
+// set-level "Choose" button is kept as the fallback.
+constexpr size_t kMaxCellsPerSet = 24;
+
+void drawStickerSetRow(cui_ctx *ui, const data::StickerSet &set,
+                       PickerChoice &choice) {
+    std::string label = set.title.empty() ? set.name : set.title;
+    label += " (" + std::to_string(set.count) + ")";
+    cui_box row{};
+    row.dir = CUI_ROW;
+    row.gap = 8;
+    row.width = CUI_FILL;
+    row.align = CUI_ALIGN_CENTER;
+    cui_row_begin(ui, &row);
+    cui_text_opts to{};
+    to.font = CUI_FONT_BODY;
+    cui_text_ex(ui, label.c_str(), &to);
+    cui_spacer(ui);
+    if (set.stickers.empty()) {
+        cui_button_opts bo{};
+        if (cui_button_ex(ui, "Choose", &bo)) {
+            choice.chosen = true;
+            choice.isSticker = true;
+            choice.stickerSetId = set.id;
+            choice.stickerSetName = label;
+        }
+    }
+    cui_box_end(ui);
+    if (set.stickers.empty()) return;
+    cui_box cells{};
+    cells.dir = CUI_ROW;
+    cells.gap = 4;
+    cells.wrap = true;
+    cells.width = CUI_FILL;
+    cui_row_begin(ui, &cells);
+    size_t shown = 0;
+    for (const data::StickerSet::Cell &cell : set.stickers) {
+        if (shown >= kMaxCellsPerSet) break;
+        // The cell label is the sticker's file id as text: the emoji
+        // glyph would be the natural label, but colour emoji renders
+        // blank in the CUI font (same wart as the call fingerprint
+        // row), so an emoji-only button would be an invisible cell.
+        // The emoji stays in the tooltip and in the sent sticker's
+        // emoji field; a sticker with no emoji shows the same id.
+        std::string glyph = "#" + std::to_string(cell.fileId);
+        cui_button_opts bo{};
+        bo.variant = CUI_BUTTON_GHOST;
+        std::string tip = "Sticker " + std::to_string(cell.fileId);
+        if (!cell.emoji.empty()) tip += " " + cell.emoji;
+        bo.tooltip = tip.c_str();
+        if (cui_button_ex(ui, glyph.c_str(), &bo)) {
+            choice.chosen = true;
+            choice.isSticker = true;
+            choice.stickerSetId = set.id;
+            choice.stickerSetName = label;
+            choice.stickerFileId = cell.fileId;
+            choice.stickerEmoji = cell.emoji;
+            break;
+        }
+        shown++;
+    }
+    cui_box_end(ui);
+    if (set.stickers.size() > kMaxCellsPerSet) {
+        cui_muted(ui, ("+" +
+                       std::to_string(set.stickers.size() -
+                                      kMaxCellsPerSet) +
+                       " more in this set")
+                          .c_str());
+    }
+}
+
+}  // namespace
+
 PickerChoice drawEmojiPicker(cui_ctx *ui, data::Session &session,
                              PickerState &state,
                              const std::vector<int64_t> &setIds,
@@ -270,63 +350,86 @@ PickerChoice drawEmojiPicker(cui_ctx *ui, data::Session &session,
             cui_muted(ui, query.empty() ? "No sticker sets yet"
                                         : "No sticker sets match");
         } else {
+            // Boxes-A: each set renders its per-sticker cells; a cell
+            // click hands the caller the sticker (file id), not the set.
             for (const data::StickerSet &set : sets) {
-                cui_box row{};
-                row.dir = CUI_ROW;
-                row.gap = 8;
-                row.width = CUI_FILL;
-                row.align = CUI_ALIGN_CENTER;
-                cui_row_begin(ui, &row);
-                std::string label = set.title.empty() ? set.name : set.title;
-                label += " (" + std::to_string(set.count) + ")";
-                cui_text_opts to{};
-                to.font = CUI_FONT_BODY;
-                cui_text_ex(ui, label.c_str(), &to);
-                cui_spacer(ui);
-                cui_button_opts bo{};
-                if (cui_button_ex(ui, "Choose", &bo)) {
-                    choice.chosen = true;
-                    choice.isSticker = true;
-                    choice.stickerSetId = set.id;
-                    choice.stickerSetName = label;
-                }
-                cui_box_end(ui);
+                drawStickerSetRow(ui, set, choice);
+                if (choice.chosen) break;
             }
         }
     } else if (state.tab == PickerTab::Gifs) {
         // GIFs tab (chat_helpers.md §2.4: grid of GIFs from inline-bot
-        // results plus the user's saved GIFs; saved GIFs need
-        // getSavedAnimations plumbing — not built, see the header).
-        // Results arrive from the caller's GifTabInput (live inline
-        // query or mock rows); a row click sends the result.
-        if (gif && gif->loading) {
+        // results plus the user's saved GIFs). Boxes-A: saved GIFs
+        // (getSavedAnimations, via the caller's GifTabInput) render
+        // first while the search is empty; inline results follow.
+        // A row click sends the result.
+        bool showSaved = query.empty() && gif &&
+                         ((gif->saved && !gif->saved->empty()) ||
+                          gif->savedLoading);
+        bool showResults = gif && gif->results && !gif->results->empty();
+        if (gif && gif->loading && !showSaved && !showResults) {
             cui_muted(ui, "Searching GIFs…");
-        } else if (!gif || !gif->results || gif->results->empty()) {
+        } else if (!showSaved && !showResults) {
             cui_muted(ui, query.empty()
                               ? "Type to search GIFs"
                               : "No GIFs found");
         } else {
-            for (const inline_bots::InlineResult &r : *gif->results) {
-                if (!r.valid) continue;
-                cui_box row{};
-                row.dir = CUI_ROW;
-                row.gap = 8;
-                row.width = CUI_FILL;
-                row.align = CUI_ALIGN_CENTER;
-                cui_row_begin(ui, &row);
-                std::string label = r.title.empty() ? "GIF" : r.title;
-                if (!r.description.empty()) label += " — " + r.description;
-                cui_text_opts to{};
-                to.font = CUI_FONT_BODY;
-                cui_text_ex(ui, label.c_str(), &to);
-                cui_spacer(ui);
-                cui_button_opts bo{};
-                if (cui_button_ex(ui, "Send", &bo)) {
-                    choice.chosen = true;
-                    choice.isGif = true;
-                    choice.gifResultId = r.id;
+            if (showSaved) {
+                if (gif->savedLoading && (!gif->saved || gif->saved->empty())) {
+                    cui_muted(ui, "Loading saved GIFs…");
+                } else {
+                    cui_text_opts hto{};
+                    hto.font = CUI_FONT_BODY;
+                    cui_text_ex(ui, "Saved GIFs", &hto);
+                    for (const data::SavedAnimation &a : *gif->saved) {
+                        cui_box row{};
+                        row.dir = CUI_ROW;
+                        row.gap = 8;
+                        row.width = CUI_FILL;
+                        row.align = CUI_ALIGN_CENTER;
+                        cui_row_begin(ui, &row);
+                        std::string label = a.fileName.empty() ? "GIF" : a.fileName;
+                        if (a.duration > 0)
+                            label += " (" + std::to_string(a.duration) + "s)";
+                        cui_text_opts to{};
+                        to.font = CUI_FONT_BODY;
+                        cui_text_ex(ui, label.c_str(), &to);
+                        cui_spacer(ui);
+                        cui_button_opts bo{};
+                        if (cui_button_ex(ui, "Send", &bo)) {
+                            choice.chosen = true;
+                            choice.isSavedGif = true;
+                            choice.savedGifFileId = a.fileId;
+                        }
+                        cui_box_end(ui);
+                        if (choice.chosen) break;
+                    }
                 }
-                cui_box_end(ui);
+            }
+            if (!choice.chosen && showResults) {
+                for (const inline_bots::InlineResult &r : *gif->results) {
+                    if (!r.valid) continue;
+                    cui_box row{};
+                    row.dir = CUI_ROW;
+                    row.gap = 8;
+                    row.width = CUI_FILL;
+                    row.align = CUI_ALIGN_CENTER;
+                    cui_row_begin(ui, &row);
+                    std::string label = r.title.empty() ? "GIF" : r.title;
+                    if (!r.description.empty()) label += " — " + r.description;
+                    cui_text_opts to{};
+                    to.font = CUI_FONT_BODY;
+                    cui_text_ex(ui, label.c_str(), &to);
+                    cui_spacer(ui);
+                    cui_button_opts bo{};
+                    if (cui_button_ex(ui, "Send", &bo)) {
+                        choice.chosen = true;
+                        choice.isGif = true;
+                        choice.gifResultId = r.id;
+                    }
+                    cui_box_end(ui);
+                    if (choice.chosen) break;
+                }
             }
         }
     } else {  // Masks tab: mask sticker sets only.
@@ -336,27 +439,10 @@ PickerChoice drawEmojiPicker(cui_ctx *ui, data::Session &session,
             cui_muted(ui, query.empty() ? "No mask sets yet"
                                         : "No mask sets match");
         } else {
+            // Boxes-A: same per-sticker cells as the Stickers tab.
             for (const data::StickerSet &set : sets) {
-                cui_box row{};
-                row.dir = CUI_ROW;
-                row.gap = 8;
-                row.width = CUI_FILL;
-                row.align = CUI_ALIGN_CENTER;
-                cui_row_begin(ui, &row);
-                std::string label = set.title.empty() ? set.name : set.title;
-                label += " (" + std::to_string(set.count) + ")";
-                cui_text_opts to{};
-                to.font = CUI_FONT_BODY;
-                cui_text_ex(ui, label.c_str(), &to);
-                cui_spacer(ui);
-                cui_button_opts bo{};
-                if (cui_button_ex(ui, "Choose", &bo)) {
-                    choice.chosen = true;
-                    choice.isSticker = true;
-                    choice.stickerSetId = set.id;
-                    choice.stickerSetName = label;
-                }
-                cui_box_end(ui);
+                drawStickerSetRow(ui, set, choice);
+                if (choice.chosen) break;
             }
         }
     }

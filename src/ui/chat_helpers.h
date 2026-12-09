@@ -9,10 +9,12 @@
 //     Telim builds the panel on CUI. GIFs and Masks tabs are BUILT in
 //     the completion tranche: GIFs from inline-bot results (the GIF
 //     search bot from option "animation_search_bot_username", via
-//     inline_bots::buildGetInlineQueryResults; saved GIFs need
-//     getSavedAnimations plumbing in Session — not built, the tab
-//     shows inline results only) and masks from mask sticker sets
-//     (stickerType "stickerTypeMask", filterMaskStickerSets).
+//     inline_bots::buildGetInlineQueryResults; saved GIFs come from
+//     getSavedAnimations into Session::savedAnimations — boxes-A) and
+//     masks from mask sticker sets (stickerType "stickerTypeMask",
+//     filterMaskStickerSets). Per-sticker cells are boxes-A: the picker
+//     renders one cell per sticker in a set (Session::StickerSet::
+//     stickers) and hands the caller the sticker file id.
 //   * Autocomplete (FieldAutocomplete, four types Mentions/Hashtags/
 //     BotCommands/Stickers): pure logic here, no CUI dependency.
 //   * Bot reply keyboard (BotKeyboard): rendered from the reply-markup
@@ -66,11 +68,17 @@ enum class PickerTab { Emoji = 0, Stickers = 1, Gifs = 2, Masks = 3 };
 // show for the current picker search text (live inline-bot results
 // or mock rows, owned by the caller), whether a request is in flight,
 // and the query/bot the results came from (needed to send the pick).
+// Boxes-A: `saved` is the Session's saved animations
+// (getSavedAnimations) shown above the inline results while the
+// search is empty; `savedLoading` is true while that request is in
+// flight.
 struct GifTabInput {
     const std::vector<inline_bots::InlineResult> *results = nullptr;
     bool loading = false;
     int64_t queryId = 0;
     int64_t botUserId = 0;
+    const std::vector<data::SavedAnimation> *saved = nullptr;
+    bool savedLoading = false;
 };
 
 struct PickerState {
@@ -86,22 +94,30 @@ struct PickerState {
 
 // What the caller does with a picker choice:
 //   - emoji chosen: insert `emoji` into the composer at the cursor.
-//   - sticker set chosen: `isSticker` is true and `stickerSetId` names
-//     the set. Per-sticker cells are NOT rendered yet: Session's
-//     StickerSet carries only a count, no per-sticker file ids, so the
-//     picker can only hand the caller the set (main.cpp opens the set /
-//     sends once per-sticker data exists — P2 media work).
+//   - sticker chosen (boxes-A): `isSticker` is true and `stickerFileId`
+//     names the individual sticker (from Session::StickerSet::stickers,
+//     plumbed per-sticker through the model); `stickerSetId` still
+//     names the set it came from. The caller sends it with
+//     ApiWrap::sendSticker. A set-level choice (stickerFileId == 0)
+//     only happens when the set arrived without per-sticker data.
 //   - GIF chosen: `isGif` is true and `gifResultId` names the inline
 //     result; the caller sends it with sendInlineQueryResultMessage
 //     (queryId/botUserId come from the GifTabInput that supplied it).
+//   - saved GIF chosen (boxes-A): `isSavedGif` is true and
+//     `savedGifFileId` is the animation file id; the caller sends it
+//     with ApiWrap::sendAnimation.
 struct PickerChoice {
     bool chosen = false;
     bool isSticker = false;
     bool isGif = false;
+    bool isSavedGif = false;
     std::string emoji;        // emoji choice: the UTF-8 emoji to insert
     int64_t stickerSetId = 0; // sticker choice: the set id
     std::string stickerSetName;
+    int64_t stickerFileId = 0;  // sticker choice: the sticker file id
+    std::string stickerEmoji;   // sticker choice: the sticker's emoji
     std::string gifResultId;  // GIF choice: the inline result id
+    int32_t savedGifFileId = 0;  // saved-GIF choice: animation file id
 };
 
 // Pure: maintain the recent-emoji list (prepend, dedupe, cap).

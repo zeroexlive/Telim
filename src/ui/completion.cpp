@@ -1058,6 +1058,47 @@ int drawPinMessageBox(cui_ctx *ui, PinMessageState &state) {
     return result;
 }
 
+// ------------------------------------------------------- unpin-message box
+// Boxes-A: confirm unpinning one message. No notify option —
+// unpinChatMessage takes only the two ids (td_api.tl:15305).
+int drawUnpinMessageBox(cui_ctx *ui, UnpinMessageState &state) {
+    int result = 0;
+    if (!ui || !state.open) return 0;
+    bool open = state.open;
+    cui_dialog_opts do_{};
+    do_.width = 360;
+    if (!cui_dialog_begin(ui, "Unpin message", &open, &do_)) {
+        state.open = false;
+        return -1;
+    }
+    state.open = open;
+    text(ui, "Unpin this message? It will no longer be shown at the top "
+             "of the chat.",
+         CUI_FONT_BODY, 13, CUI_COLOR_FOREGROUND, false, CUI_FILL);
+    cui_gap(ui, 8);
+    cui_box frow{};
+    frow.dir = CUI_ROW;
+    frow.gap = 8;
+    frow.width = CUI_FILL;
+    frow.align = CUI_ALIGN_CENTER;
+    cui_row_begin(ui, &frow);
+    cui_spacer(ui);
+    cui_button_opts cbo{};
+    if (cui_button_ex(ui, "Cancel", &cbo)) {
+        result = -1;
+        state.open = false;
+    }
+    cui_button_opts ubo{};
+    ubo.variant = CUI_BUTTON_PRIMARY;
+    if (cui_button_ex(ui, "Unpin", &ubo)) {
+        result = 1;
+        state.open = false;
+    }
+    cui_box_end(ui);
+    cui_dialog_end(ui);
+    return result;
+}
+
 // ------------------------------------------------------- delete-message box
 
 int drawDeleteMessageBox(cui_ctx *ui, DeleteMessageState &state) {
@@ -1176,6 +1217,625 @@ const std::vector<inline_bots::InlineResult> *gifResultsFor(
     if (state.mockSeeded && !state.mockResults.empty())
         return &state.mockResults;
     return nullptr;
+}
+
+// ---------------------------------------------------------------- report box
+// Boxes-A: multi-step reportChat flow (boxes-part-r-z.md §2). Pure
+// parsing first, then the request/router/draw split used by the other
+// boxes in this module (main.cpp issues requests, this module owns
+// state + rendering).
+
+ReportResult parseReportChatResult(const Json &frame) {
+    ReportResult out;
+    std::string t = frame.tdType();
+    if (t == "error") {
+        out.kind = ReportResult::Kind::Error;
+        const Json *msg = frame.find("message");
+        out.error = msg ? msg->asString() : "Report failed";
+        if (out.error.empty()) out.error = "Report failed";
+        return out;
+    }
+    if (t == "reportChatResultOk") {
+        out.kind = ReportResult::Kind::Ok;
+        return out;
+    }
+    if (t == "reportChatResultOptionRequired") {
+        out.kind = ReportResult::Kind::OptionRequired;
+        const Json *title = frame.find("title");
+        out.title = title ? title->asString() : "";
+        const Json *opts = frame.find("options");
+        if (opts && opts->isArray()) {
+            for (const Json &o : opts->arr) {
+                if (!o.isObject() || o.tdType() != "reportOption") continue;
+                ReportOption ro;
+                const Json *id = o.find("id");
+                // Option ids are bytes: TDLib JSON carries them as a
+                // base64 string; pass it back verbatim.
+                ro.id = id ? id->asString() : "";
+                const Json *text = o.find("text");
+                ro.text = text ? text->asString() : "";
+                if (!ro.text.empty()) out.options.push_back(ro);
+            }
+        }
+        return out;
+    }
+    if (t == "reportChatResultTextRequired") {
+        out.kind = ReportResult::Kind::TextRequired;
+        const Json *id = frame.find("option_id");
+        out.optionId = id ? id->asString() : "";
+        const Json *opt = frame.find("is_optional");
+        out.textOptional = opt ? opt->asBool(false) : false;
+        return out;
+    }
+    if (t == "reportChatResultMessagesRequired") {
+        out.kind = ReportResult::Kind::MessagesRequired;
+        return out;
+    }
+    // Anything else (including a mistyped frame) is an error, never a
+    // fake success.
+    out.kind = ReportResult::Kind::Error;
+    out.error = "Unexpected report response";
+    return out;
+}
+
+std::vector<int64_t> reportSelectedMessageIds(
+    const ReportBoxState &state) {
+    std::vector<int64_t> ids;
+    for (size_t i = 0; i < state.messageChoices.size() &&
+                      i < state.messageSelected.size();
+         i++) {
+        if (state.messageSelected[i])
+            ids.push_back(state.messageChoices[i].first);
+    }
+    return ids;
+}
+
+int64_t requestReport(ApiWrap &api, ReportBoxState &state) {
+    if (state.chatId == 0) return 0;
+    std::string optionId = state.optionId;
+    std::vector<int64_t> ids;
+    std::string text;
+    if (state.step == ReportStep::Options && optionId.empty()) {
+        // Initial request: no option yet, report the given messages.
+        ids = state.messageIds;
+    } else if (state.step == ReportStep::Text) {
+        text = state.details;
+    } else if (state.step == ReportStep::Messages) {
+        ids = reportSelectedMessageIds(state);
+    }
+    int64_t extra = api.reportChat(state.chatId, optionId, ids, text);
+    state.pendingExtra = extra;
+    state.requestSent = true;
+    return extra;
+}
+
+bool applyReportResponse(ReportBoxState &state, const Json &frame) {
+    if (state.pendingExtra == 0) return false;
+    const Json *extra = frame.find("@extra");
+    if (!extra || extra->asInt() != state.pendingExtra) return false;
+    state.pendingExtra = 0;
+    ReportResult r = parseReportChatResult(frame);
+    if (r.kind == ReportResult::Kind::Error) {
+        state.step = ReportStep::Failed;
+        state.error = r.error;
+        return true;
+    }
+    switch (r.kind) {
+        case ReportResult::Kind::Ok:
+            state.step = ReportStep::Done;
+            break;
+        case ReportResult::Kind::OptionRequired:
+            state.step = ReportStep::Options;
+            state.options = r.options;
+            state.title = r.title;
+            break;
+        case ReportResult::Kind::TextRequired:
+            state.step = ReportStep::Text;
+            state.optionId = r.optionId;
+            state.textOptional = r.textOptional;
+            state.detailsError = false;
+            break;
+        case ReportResult::Kind::MessagesRequired:
+            state.step = ReportStep::Messages;
+            // The caller fills messageChoices from the chat window
+            // (main.cpp); selections start empty here.
+            state.messageSelected.assign(state.messageChoices.size(),
+                                         false);
+            break;
+        case ReportResult::Kind::Error:
+            break;  // handled above; unreachable
+    }
+    return true;
+}
+
+ReportBoxAction drawReportBox(cui_ctx *ui, ReportBoxState &state) {
+    ReportBoxAction action;
+    if (!ui || !state.open) return action;
+    bool open = state.open;
+    cui_dialog_opts do_{};
+    do_.width = 400;
+    if (!cui_dialog_begin(ui, "Report", &open, &do_)) {
+        state.open = false;
+        action.close = true;
+        return action;
+    }
+    state.open = open;
+
+    if (state.step == ReportStep::Done) {
+        text(ui, "Thanks — your report was sent to the Telegram "
+                 "moderators.",
+             CUI_FONT_BODY, 13, CUI_COLOR_FOREGROUND, false, CUI_FILL);
+        cui_gap(ui, 12);
+        cui_box frow{};
+        frow.dir = CUI_ROW;
+        frow.gap = 8;
+        frow.width = CUI_FILL;
+        frow.align = CUI_ALIGN_CENTER;
+        cui_row_begin(ui, &frow);
+        cui_spacer(ui);
+        cui_button_opts cbo{};
+        cbo.variant = CUI_BUTTON_PRIMARY;
+        if (cui_button_ex(ui, "Close", &cbo)) {
+            state.open = false;
+            action.close = true;
+        }
+        cui_box_end(ui);
+        cui_dialog_end(ui);
+        return action;
+    }
+    if (state.step == ReportStep::Failed) {
+        text(ui, "The report could not be sent:", CUI_FONT_BODY, 13,
+             CUI_COLOR_FOREGROUND, false, CUI_FILL);
+        cui_gap(ui, 4);
+        text(ui, state.error.empty() ? "Unknown error" : state.error.c_str(),
+             CUI_FONT_BODY, 13, CUI_COLOR_DANGER, false, CUI_FILL);
+        cui_gap(ui, 12);
+        cui_box frow{};
+        frow.dir = CUI_ROW;
+        frow.gap = 8;
+        frow.width = CUI_FILL;
+        frow.align = CUI_ALIGN_CENTER;
+        cui_row_begin(ui, &frow);
+        cui_spacer(ui);
+        cui_button_opts cbo{};
+        cbo.variant = CUI_BUTTON_PRIMARY;
+        if (cui_button_ex(ui, "Close", &cbo)) {
+            state.open = false;
+            action.close = true;
+        }
+        cui_box_end(ui);
+        cui_dialog_end(ui);
+        return action;
+    }
+
+    if (state.pendingExtra != 0) {
+        // A reportChat is in flight: show the wait, no submit buttons.
+        text(ui, "Sending report…", CUI_FONT_BODY, 13,
+             CUI_COLOR_TEXT_SECONDARY, false, CUI_FILL);
+        cui_dialog_end(ui);
+        return action;
+    }
+
+    if (state.step == ReportStep::Options) {
+        if (state.options.empty() && !state.requestSent) {
+            text(ui, "Loading report options…", CUI_FONT_BODY, 13,
+                 CUI_COLOR_TEXT_SECONDARY, false, CUI_FILL);
+            cui_dialog_end(ui);
+            return action;
+        }
+        std::string heading = state.title.empty()
+                                  ? "Why are you reporting this?"
+                                  : state.title;
+        text(ui, heading.c_str(), CUI_FONT_BODY, 13, CUI_COLOR_FOREGROUND,
+             false, CUI_FILL);
+        cui_gap(ui, 8);
+        for (const ReportOption &opt : state.options) {
+            cui_button_opts obo{};
+            obo.variant = CUI_BUTTON_GHOST;
+            obo.width = CUI_FILL;
+            if (cui_button_ex(ui, opt.text.c_str(), &obo)) {
+                state.optionId = opt.id;
+                action.submit = true;
+            }
+        }
+        if (state.options.empty()) {
+            text(ui, "No report options were returned.",
+                 CUI_FONT_BODY, 13, CUI_COLOR_TEXT_SECONDARY, false,
+                 CUI_FILL);
+        }
+        cui_gap(ui, 8);
+        cui_box frow{};
+        frow.dir = CUI_ROW;
+        frow.gap = 8;
+        frow.width = CUI_FILL;
+        frow.align = CUI_ALIGN_CENTER;
+        cui_row_begin(ui, &frow);
+        cui_spacer(ui);
+        cui_button_opts cbo{};
+        if (cui_button_ex(ui, "Cancel", &cbo)) {
+            state.open = false;
+            action.close = true;
+        }
+        cui_box_end(ui);
+        cui_dialog_end(ui);
+        return action;
+    }
+
+    if (state.step == ReportStep::Text) {
+        text(ui, state.textOptional
+                     ? "Add details about the report (optional):"
+                     : "Add details about the report:",
+             CUI_FONT_BODY, 13, CUI_COLOR_FOREGROUND, false, CUI_FILL);
+        cui_gap(ui, 8);
+        cui_input_opts io{};
+        io.placeholder = "Details (up to 1024 characters)";
+        io.height = 96;
+        if (state.detailsError) io.error = "Details are required.";
+        (void)cui_textarea_ex(ui, "report-details", state.details,
+                              sizeof state.details, &io);
+        cui_gap(ui, 8);
+        cui_box frow{};
+        frow.dir = CUI_ROW;
+        frow.gap = 8;
+        frow.width = CUI_FILL;
+        frow.align = CUI_ALIGN_CENTER;
+        cui_row_begin(ui, &frow);
+        cui_button_opts bbo{};
+        if (cui_button_ex(ui, "Back", &bbo)) {
+            // Back to the options list (the chosen option stays
+            // selected only until re-picked — the server re-issues
+            // options on the next request).
+            state.step = ReportStep::Options;
+            state.optionId.clear();
+            state.detailsError = false;
+        }
+        cui_spacer(ui);
+        if (state.textOptional) {
+            cui_button_opts sbo{};
+            if (cui_button_ex(ui, "Skip", &sbo)) {
+                state.details[0] = '\0';
+                action.submit = true;
+            }
+        }
+        cui_button_opts rbo{};
+        rbo.variant = CUI_BUTTON_PRIMARY;
+        if (cui_button_ex(ui, "Report", &rbo)) {
+            if (!state.textOptional && state.details[0] == '\0') {
+                state.detailsError = true;
+            } else {
+                action.submit = true;
+            }
+        }
+        cui_box_end(ui);
+        cui_dialog_end(ui);
+        return action;
+    }
+
+    // Messages step: pick which messages to report (the server asked
+    // for them — report_messages_box.cpp:105-130). The caller fills
+    // messageChoices from the chat window.
+    text(ui, "Choose the messages to report:", CUI_FONT_BODY, 13,
+         CUI_COLOR_FOREGROUND, false, CUI_FILL);
+    cui_gap(ui, 8);
+    if (state.messageChoices.empty()) {
+        text(ui, "No messages to choose from in this chat.",
+             CUI_FONT_BODY, 13, CUI_COLOR_TEXT_SECONDARY, false, CUI_FILL);
+    } else {
+        for (size_t i = 0; i < state.messageChoices.size(); i++) {
+            if (i >= state.messageSelected.size())
+                state.messageSelected.push_back(false);
+            std::string label = state.messageChoices[i].second;
+            if (label.size() > 80) label = label.substr(0, 80) + "…";
+            if (label.empty()) label = "(message)";
+            // vector<bool> is bit-packed: no addressable element, so
+            // go through a local copy.
+            bool checked = state.messageSelected[i];
+            cui_check_opts ko{};
+            cui_checkbox_ex(ui, label.c_str(), &checked, &ko);
+            state.messageSelected[i] = checked;
+        }
+    }
+    cui_gap(ui, 8);
+    cui_box frow{};
+    frow.dir = CUI_ROW;
+    frow.gap = 8;
+    frow.width = CUI_FILL;
+    frow.align = CUI_ALIGN_CENTER;
+    cui_row_begin(ui, &frow);
+    cui_button_opts bbo{};
+    if (cui_button_ex(ui, "Back", &bbo)) {
+        state.step = ReportStep::Options;
+        state.optionId.clear();
+    }
+    cui_spacer(ui);
+    cui_button_opts rbo{};
+    rbo.variant = CUI_BUTTON_PRIMARY;
+    rbo.disabled = reportSelectedMessageIds(state).empty();
+    if (cui_button_ex(ui, "Report", &rbo)) action.submit = true;
+    cui_box_end(ui);
+    cui_dialog_end(ui);
+    return action;
+}
+
+// ------------------------------------------------------------- calendar jump
+// Boxes-A: jump to a date via getChatMessageCalendar (td_api.tl:13535).
+
+void calendarDateParts(int64_t unixTime, int &year, int &month, int &day) {
+    std::time_t t = (std::time_t)unixTime;
+    std::tm tmv{};
+    localtime_r(&t, &tmv);
+    year = tmv.tm_year + 1900;
+    month = tmv.tm_mon + 1;
+    day = tmv.tm_mday;
+}
+
+int64_t calendarDayKey(int64_t unixTime) {
+    int y = 0, m = 0, d = 0;
+    calendarDateParts(unixTime, y, m, d);
+    // Injective key for a valid local date (YYYYMMDD).
+    return (int64_t)y * 10000 + (int64_t)m * 100 + d;
+}
+
+int64_t calendarDayStart(int year, int month, int day) {
+    if (month < 1 || month > 12) return 0;
+    if (day < 1 || day > daysInMonth(year, month)) return 0;
+    std::tm tmv{};
+    tmv.tm_year = year - 1900;
+    tmv.tm_mon = month - 1;
+    tmv.tm_mday = day;
+    tmv.tm_hour = 0;
+    tmv.tm_min = 0;
+    tmv.tm_sec = 0;
+    tmv.tm_isdst = -1;
+    std::time_t t = std::mktime(&tmv);
+    return t == (std::time_t)-1 ? 0 : (int64_t)t;
+}
+
+ParsedCalendar parseMessageCalendar(const Json &frame) {
+    ParsedCalendar out;
+    if (frame.tdType() != "messageCalendar") return out;
+    const Json *total = frame.find("total_count");
+    out.totalCount = total ? total->asInt() : 0;
+    const Json *days = frame.find("days");
+    if (!days || !days->isArray()) return out;
+    for (const Json &d : days->arr) {
+        if (!d.isObject() || d.tdType() != "messageCalendarDay") continue;
+        CalendarDay cd;
+        const Json *tc = d.find("total_count");
+        cd.totalCount = tc ? (int32_t)tc->asInt() : 0;
+        const Json *msg = d.find("message");
+        if (!msg || !msg->isObject()) continue;
+        const Json *id = msg->find("id");
+        cd.firstMessageId = id ? id->asInt() : 0;
+        const Json *date = msg->find("date");
+        cd.date = date ? date->asInt() : 0;
+        if (cd.firstMessageId == 0 || cd.date == 0) continue;
+        out.days.push_back(cd);
+    }
+    return out;
+}
+
+std::vector<CalendarCell> calendarMonthGrid(
+    int year, int month, const std::map<int64_t, CalendarDay> &days) {
+    std::vector<CalendarCell> cells;
+    if (month < 1 || month > 12 || year < 1) return cells;
+    int64_t first = calendarDayStart(year, month, 1);
+    if (first == 0) return cells;
+    std::time_t t = (std::time_t)first;
+    std::tm tmv{};
+    localtime_r(&t, &tmv);
+    // Monday-first grid: Sunday (wday 0) pads 6 blanks.
+    int leading = (tmv.tm_wday + 6) % 7;
+    for (int i = 0; i < leading; i++) cells.push_back(CalendarCell{});
+    int count = daysInMonth(year, month);
+    for (int d = 1; d <= count; d++) {
+        CalendarCell cell;
+        cell.day = d;
+        int64_t start = calendarDayStart(year, month, d);
+        cell.dayKey = calendarDayKey(start);
+        auto it = days.find(cell.dayKey);
+        if (it != days.end()) {
+            cell.hasMessages = true;
+            cell.firstMessageId = it->second.firstMessageId;
+        }
+        cells.push_back(cell);
+    }
+    return cells;
+}
+
+int64_t requestCalendar(ApiWrap &api, CalendarState &state, int64_t chatId,
+                        int64_t fromMessageId) {
+    if (chatId == 0 || state.pendingExtra != 0) return 0;
+    int64_t extra = api.getChatMessageCalendar(
+        chatId, "searchMessagesFilterEmpty", fromMessageId);
+    state.pendingExtra = extra;
+    state.chatId = chatId;
+    return extra;
+}
+
+bool applyCalendarResponse(CalendarState &state, const Json &frame) {
+    if (state.pendingExtra == 0) return false;
+    const Json *extra = frame.find("@extra");
+    if (!extra || extra->asInt() != state.pendingExtra) return false;
+    state.pendingExtra = 0;
+    if (frame.tdType() == "error") {
+        const Json *msg = frame.find("message");
+        state.error = msg ? msg->asString() : "Could not load the calendar";
+        if (state.error.empty())
+            state.error = "Could not load the calendar";
+        return true;
+    }
+    if (frame.tdType() != "messageCalendar") return false;
+    ParsedCalendar parsed = parseMessageCalendar(frame);
+    state.totalCount = parsed.totalCount;
+    // Days arrive newest first; merge into the map (a later page may
+    // overlap the last day of the previous page — the doc warns the
+    // last returned day can be partial).
+    for (const CalendarDay &d : parsed.days)
+        state.days[calendarDayKey(d.date)] = d;
+    if (!parsed.days.empty())
+        state.oldestLoadedMessageId = parsed.days.back().firstMessageId;
+    // A page that returned days may have older ones behind it; an
+    // empty page means the calendar is exhausted.
+    state.morePages = !parsed.days.empty();
+    state.loaded = true;
+    state.error.clear();
+    return true;
+}
+
+void seedCalendarDays(CalendarState &state,
+                      const std::vector<data::Message> &messages) {
+    state.days.clear();
+    state.totalCount = (int64_t)messages.size();
+    // The window is oldest first: the first message seen for a local
+    // day is that day's first message (the calendar's jump target).
+    for (const data::Message &m : messages) {
+        if (m.date == 0 || m.id == 0) continue;
+        int64_t key = calendarDayKey(m.date);
+        auto it = state.days.find(key);
+        if (it == state.days.end()) {
+            CalendarDay cd;
+            cd.totalCount = 1;
+            cd.firstMessageId = m.id;
+            cd.date = m.date;
+            state.days[key] = cd;
+        } else {
+            it->second.totalCount++;
+        }
+    }
+    if (!messages.empty()) {
+        int d = 0;
+        calendarDateParts(messages.back().date, state.year, state.month,
+                          d);
+    }
+    state.loaded = true;
+    state.morePages = false;
+    state.error.clear();
+}
+
+int64_t drawCalendarDialog(cui_ctx *ui, CalendarState &state) {
+    if (!ui || !state.open) return 0;
+    // Default to the current local month on first open.
+    if (state.year == 0 || state.month == 0) {
+        int64_t now = (int64_t)std::time(nullptr);
+        int d = 0;
+        calendarDateParts(now, state.year, state.month, d);
+    }    bool open = state.open;
+    cui_dialog_opts do_{};
+    do_.width = 380;
+    if (!cui_dialog_begin(ui, "Jump to date", &open, &do_)) {
+        state.open = false;
+        return 0;
+    }
+    state.open = open;
+
+    static const char *kMonthNames[] = {
+        "January", "February", "March",     "April",
+        "May",     "June",     "July",      "August",
+        "September", "October", "November", "December",
+    };
+    cui_box hrow{};
+    hrow.dir = CUI_ROW;
+    hrow.gap = 8;
+    hrow.width = CUI_FILL;
+    hrow.align = CUI_ALIGN_CENTER;
+    cui_row_begin(ui, &hrow);
+    cui_button_opts nbo{};
+    nbo.size = CUI_SIZE_SM;
+    if (cui_button_ex(ui, "‹", &nbo)) {
+        if (--state.month < 1) {
+            state.month = 12;
+            state.year--;
+        }
+    }
+    std::string title = std::string(kMonthNames[state.month - 1]) + " " +
+                        std::to_string(state.year);
+    text(ui, title.c_str(), CUI_FONT_BODY, 13, CUI_COLOR_FOREGROUND, false,
+         CUI_FILL);
+    cui_spacer(ui);
+    if (cui_button_ex(ui, "›", &nbo)) {
+        if (++state.month > 12) {
+            state.month = 1;
+            state.year++;
+        }
+    }
+    cui_box_end(ui);
+    cui_gap(ui, 4);
+    text(ui, "Days with messages are clickable — the jump goes to the "
+             "first message of that day.",
+         CUI_FONT_BODY, 12, CUI_COLOR_TEXT_SECONDARY, false, CUI_FILL);
+    cui_gap(ui, 8);
+
+    if (state.pendingExtra != 0) {
+        text(ui, "Loading days…", CUI_FONT_BODY, 12,
+             CUI_COLOR_TEXT_SECONDARY, false, CUI_FILL);
+    } else if (!state.error.empty()) {
+        text(ui, state.error.c_str(), CUI_FONT_BODY, 12, CUI_COLOR_DANGER,
+             false, CUI_FILL);
+    } else {
+        // Weekday header (Monday-first).
+        cui_box wrow{};
+        wrow.dir = CUI_ROW;
+        wrow.gap = 4;
+        wrow.width = CUI_FILL;
+        cui_row_begin(ui, &wrow);
+        static const char *kWeekdays[] = {"Mo", "Tu", "We", "Th",
+                                          "Fr", "Sa", "Su"};
+        for (int i = 0; i < 7; i++)
+            text(ui, kWeekdays[i], CUI_FONT_BODY, 11,
+                 CUI_COLOR_TEXT_SECONDARY, true, CUI_PX(44));
+        cui_box_end(ui);
+        std::vector<CalendarCell> cells =
+            calendarMonthGrid(state.year, state.month, state.days);
+        int64_t picked = 0;
+        for (size_t i = 0; i < cells.size(); i++) {
+            if (i % 7 == 0) {
+                cui_box r{};
+                r.dir = CUI_ROW;
+                r.gap = 4;
+                r.width = CUI_FILL;
+                cui_row_begin(ui, &r);
+            }
+            if (cells[i].day == 0) {
+                text(ui, "", CUI_FONT_BODY, 12, CUI_COLOR_FOREGROUND, true,
+                     CUI_PX(44));
+            } else {
+                cui_button_opts dbo{};
+                dbo.size = CUI_SIZE_SM;
+                dbo.disabled = !cells[i].hasMessages;
+                dbo.selected = cells[i].hasMessages;
+                if (cui_button_ex(ui,
+                                  std::to_string(cells[i].day).c_str(),
+                                  &dbo))
+                    picked = cells[i].firstMessageId;
+            }
+            if (i % 7 == 6 || i + 1 == cells.size()) cui_box_end(ui);
+        }
+        if (picked != 0) {
+            state.jumpMessageId = picked;
+            state.open = false;
+            cui_dialog_end(ui);
+            return picked;
+        }
+    }
+    cui_gap(ui, 8);
+    cui_box frow{};
+    frow.dir = CUI_ROW;
+    frow.gap = 8;
+    frow.width = CUI_FILL;
+    frow.align = CUI_ALIGN_CENTER;
+    cui_row_begin(ui, &frow);
+    if (state.morePages && state.pendingExtra == 0) {
+        cui_button_opts lbo{};
+        if (cui_button_ex(ui, "Load earlier days", &lbo))
+            state.loadMoreRequested = true;
+    }
+    cui_spacer(ui);
+    cui_button_opts cbo{};
+    if (cui_button_ex(ui, "Close", &cbo)) state.open = false;
+    cui_box_end(ui);
+    cui_dialog_end(ui);
+    return 0;
 }
 
 }  // namespace telim::completion

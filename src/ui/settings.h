@@ -160,6 +160,13 @@ struct SettingsUiState {
     bool archiveRequested = false;
     bool ttlRequested = false;
     bool accountTtlRequested = false;
+    // Boxes B tranche: one-shot open requests raised by the screens
+    // below; main.cpp reads them after drawSettings and opens the
+    // box (same pattern as accountsRequested). selfDestructKind:
+    // 0 = none, 1 = account TTL, 2 = sessions TTL.
+    bool ringtonesRequested = false;
+    int selfDestructRequested = 0;
+    bool usernameRequested = false;
 };
 
 Screen currentScreen(const SettingsUiState &state);

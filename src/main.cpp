@@ -57,6 +57,8 @@
 #include "news/news_model.h"
 #include "tdlib_client.h"
 #include "ui/boxes/peer_list_box.h"
+#include "ui/boxes_b.h"
+#include "ui/boxes_c.h"
 #include "ui/calls.h"
 #include "ui/chat_helpers.h"
 #include "ui/completion.h"
@@ -252,7 +254,13 @@ void seedMockData() {
                   mockMsg(2, "And the Telim roadmap draft", true,
                           mockDate(0, 9, 13), "Read") });
     addMockChat(-2, "Alice", "Chat", "online", 0, false, false,
-                { mockMsg(1, "Did you see the new CUI release?", false,
+                { mockMsg(11, "Sent you the tokens file", false,
+                          mockDate(9, 11, 5), ""),
+                  mockMsg(12, "Weekend plans?", true, mockDate(5, 18, 30),
+                          "Read"),
+                  mockMsg(13, "The old CUI demo still holds up", false,
+                          mockDate(2, 9, 15), ""),
+                  mockMsg(1, "Did you see the new CUI release?", false,
                           mockDate(0, 10, 32), ""),
                   mockMsg(2, "The chat component looks perfect for Telim",
                           false, mockDate(0, 10, 33), ""),
@@ -335,6 +343,82 @@ void seedMockData() {
             if (m.id == 3) m.edited = true;
     }
     if (telim::data::Chat *mc = g_session.chat(-9)) mc->archived = true;
+
+    // Boxes-A mock data: a sticker set with per-sticker ids for the
+    // picker cells, and saved GIFs for the GIF tab. All labelled MOCK
+    // in the UI; live mode fills these from TDLib instead. (Older
+    // messages for the calendar jump live in the Alice chat above.)
+    {
+        // One mock sticker set (ids are mock file ids, not TDLib's).
+        telim::Json set = telim::Json::makeObj();
+        set.set("@type", telim::Json::makeStr("stickerSet"));
+        set.set("id", telim::Json::makeInt(9001));
+        set.set("title", telim::Json::makeStr("Mock Stickers"));
+        set.set("name", telim::Json::makeStr("mock_stickers"));
+        telim::Json st = telim::Json::makeObj();
+        st.set("@type", telim::Json::makeStr("stickerTypeRegular"));
+        set.set("sticker_type", st);
+        set.set("is_owned", telim::Json::makeBool(false));
+        set.set("is_installed", telim::Json::makeBool(true));
+        set.set("is_archived", telim::Json::makeBool(false));
+        set.set("is_official", telim::Json::makeBool(false));
+        set.set("needs_repainting", telim::Json::makeBool(false));
+        set.set("is_allowed_as_chat_emoji_status",
+                telim::Json::makeBool(false));
+        set.set("is_viewed", telim::Json::makeBool(true));
+        telim::Json stickers = telim::Json::makeArr();
+        auto mockSticker = [](int64_t fileId, const char *emoji) {
+            telim::Json s = telim::Json::makeObj();
+            s.set("@type", telim::Json::makeStr("sticker"));
+            s.set("id", telim::Json::makeInt(fileId));
+            s.set("set_id", telim::Json::makeInt(9001));
+            s.set("width", telim::Json::makeInt(512));
+            s.set("height", telim::Json::makeInt(512));
+            s.set("emoji", telim::Json::makeStr(emoji));
+            telim::Json fmt = telim::Json::makeObj();
+            fmt.set("@type", telim::Json::makeStr("stickerFormatWebp"));
+            s.set("format", fmt);
+            telim::Json ft = telim::Json::makeObj();
+            ft.set("@type", telim::Json::makeStr("stickerFullTypeRegular"));
+            s.set("full_type", ft);
+            telim::Json file = telim::Json::makeObj();
+            file.set("@type", telim::Json::makeStr("file"));
+            file.set("id", telim::Json::makeInt((int32_t)fileId));
+            s.set("sticker", file);
+            return s;
+        };
+        stickers.push(mockSticker(1001, "😀"));
+        stickers.push(mockSticker(1002, "😂"));
+        stickers.push(mockSticker(1003, "❤️"));
+        stickers.push(mockSticker(1004, "👍"));
+        set.set("stickers", stickers);
+        set.set("emojis", telim::Json::makeArr());
+        g_session.setStickerSet(set);
+        // Mock saved GIFs (getSavedAnimations shape).
+        telim::Json anims = telim::Json::makeObj();
+        anims.set("@type", telim::Json::makeStr("animations"));
+        telim::Json arr = telim::Json::makeArr();
+        auto mockAnim = [](int32_t fileId, const char *name, int dur) {
+            telim::Json a = telim::Json::makeObj();
+            a.set("@type", telim::Json::makeStr("animation"));
+            a.set("duration", telim::Json::makeInt(dur));
+            a.set("width", telim::Json::makeInt(480));
+            a.set("height", telim::Json::makeInt(270));
+            a.set("file_name", telim::Json::makeStr(name));
+            a.set("mime_type", telim::Json::makeStr("image/gif"));
+            a.set("has_stickers", telim::Json::makeBool(false));
+            telim::Json file = telim::Json::makeObj();
+            file.set("@type", telim::Json::makeStr("file"));
+            file.set("id", telim::Json::makeInt(fileId));
+            a.set("animation", file);
+            return a;
+        };
+        arr.push(mockAnim(2001, "celebration.gif", 2));
+        arr.push(mockAnim(2002, "thumbs-up.gif", 1));
+        arr.push(mockAnim(2003, "cat.gif", 3));
+        anims.set("animations", arr);
+        g_session.setSavedAnimations(anims);
+    }
 
     // P2 media tranche: a "Media" chat with one message of each media
     // kind, backed by the generated fixtures, so the history media
@@ -759,8 +843,17 @@ telim::completion::MutePickerState g_mutePicker;
 telim::completion::SendFilesState g_sendFiles;
 telim::completion::ShareState g_shareBox;
 telim::completion::PinMessageState g_pinBox;
+telim::completion::UnpinMessageState g_unpinBox;  // boxes-A
+telim::completion::ReportBoxState g_reportBox;    // boxes-A
 telim::completion::DeleteMessageState g_deleteBox;
 telim::completion::GifTabState g_gifTab;
+// Boxes B tranche state (owned here, drawn by drawOverlayBoxes):
+// ringtones, self-destruction TTL, username, translate, URL auth.
+telim::boxesb::RingtonesState g_ringtonesBox;
+telim::boxesb::SelfDestructState g_selfDestructBox;
+telim::boxesb::UsernameState g_usernameBox;
+telim::boxesb::TranslateState g_translateBox;
+telim::boxesb::UrlAuthState g_urlAuthBox;
 int64_t g_gifBotRequestExtra = 0;  // @extra of searchPublicChat (GIF bot)
 fluid::ChatFilter g_lastSyncedFilter = fluid::ChatFilter::All;
 bool g_dialogsFilterSynced = false;
@@ -829,6 +922,13 @@ telim::newsui::NewsUiState g_newsUi;
 // TELIM_DEBUG_LIVESTREAM dev override in main().
 telim::ui::livestream::LiveStreamState g_liveStream;
 telim::ui::livestream::LivePlayer g_livePlayer;
+// Boxes group C: story boxes, reactions settings, star-gift /
+// sticker-creator clusters, select-future-owner box. Drawn by
+// draw_features() below; opened by the TELIM_DEBUG_STORY_DRAFT /
+// TELIM_DEBUG_STORY_PRIVACY / TELIM_DEBUG_REACTIONS_SETTINGS /
+// TELIM_DEBUG_STAR_GIFT / TELIM_DEBUG_STICKER_CREATOR /
+// TELIM_DEBUG_OWNER dev overrides in main().
+telim::boxes_c::BoxesCState g_boxesCState;
 int g_statsOpen = 0;         // TELIM_DEBUG_STATS*: 0 none, 1 stats,
 // 2 message statistics, 3 revenue statistics
 int64_t g_statsMessageId = 0;
@@ -1023,6 +1123,80 @@ void applyUpdates(const std::vector<Json> &updates) {
                 g_historyState.search, g_session, frame))
             continue;
         if (telim::completion::applyGifSearchResponse(g_gifTab, frame))
+            continue;
+        // Boxes-A: report-box + calendar-jump responses (matched by
+        // @extra in their routers; the frames never reach handleUpdates).
+        if (telim::completion::applyReportResponse(g_reportBox, frame)) {
+            // The server asked for messages: fill the picker choices
+            // from the selected chat's window (capped at 10 rows).
+            if (g_reportBox.step ==
+                    telim::completion::ReportStep::Messages &&
+                g_reportBox.messageChoices.empty()) {
+                if (const telim::data::Chat *c =
+                        g_session.chat(g_selectedChatId)) {
+                    for (const auto &m : c->messages) {
+                        if (g_reportBox.messageChoices.size() >= 10) break;
+                        std::string label = m.text;
+                        if (label.size() > 80)
+                            label = label.substr(0, 80) + "…";
+                        if (label.empty()) label = "(message)";
+                        g_reportBox.messageChoices.push_back({m.id, label});
+                    }
+                    g_reportBox.messageSelected.assign(
+                        g_reportBox.messageChoices.size(), false);
+                }
+            }
+            continue;
+        }
+        if (telim::completion::applyCalendarResponse(
+                g_historyState.calendar, frame))
+            continue;
+        // Boxes-A: pin/unpin echo for the open chat — keep the pinned
+        // bar in sync with the message's new state. The Session flag
+        // itself is flipped by ApiWrap::handleUpdates below (the frame
+        // falls through to `rest`).
+        if (frame.tdType() == "updateMessageIsPinned") {
+            const Json *cid = frame.find("chat_id");
+            const Json *mid = frame.find("message_id");
+            const Json *pin = frame.find("is_pinned");
+            if (cid && mid && cid->asInt() == g_selectedChatId) {
+                bool pinned = pin ? pin->asBool(false) : false;
+                if (!pinned &&
+                    mid->asInt() == g_historyState.pinnedMessageId) {
+                    g_historyState.pinnedMessageId = 0;
+                    g_historyState.pinnedText.clear();
+                } else if (pinned) {
+                    g_historyState.pinnedMessageId = mid->asInt();
+                    if (const telim::data::Chat *c =
+                            g_session.chat(g_selectedChatId)) {
+                        if (const auto *m =
+                                telim::history::findMessageInWindow(
+                                    *c, mid->asInt()))
+                            g_historyState.pinnedText = m->text;
+                    }
+                    g_historyState.pinnedBarDismissed = false;
+                }
+            }
+        }
+        // Boxes-A: the getSavedAnimations response clears the GIF
+        // tab's loading flag (the Session list itself is filled by
+        // ApiWrap::handleUpdates below — the frame falls through).
+        if (g_gifTab.savedPendingExtra != 0 &&
+            frame.tdType() == "animations") {
+            const Json *extra = frame.find("@extra");
+            if (extra && extra->asInt() == g_gifTab.savedPendingExtra)
+                g_gifTab.savedPendingExtra = 0;
+        }
+        // Boxes B tranche: ringtones list, username check,
+        // translation result, URL-auth info / URL.
+        if (telim::boxesb::applyRingtonesResponse(g_ringtonesBox, frame))
+            continue;
+        if (telim::boxesb::applyUsernameCheckResponse(g_usernameBox,
+                                                      frame))
+            continue;
+        if (telim::boxesb::applyTranslateResponse(g_translateBox, frame))
+            continue;
+        if (telim::boxesb::applyUrlAuthResponse(g_urlAuthBox, frame))
             continue;
         // GIF search-bot resolution: the searchPublicChat response for
         // the animation bot username carries the bot's chat id.
@@ -1768,6 +1942,51 @@ void openDeleteBox(int64_t chatId, int64_t messageId) {
     g_deleteBox.revokeOffered = mine;
 }
 
+// Boxes-A: open the report box for one message. Live: the first
+// reportChat is issued by drawOverlayBoxes (requestSent == false).
+// Mock: there is no server, so the box is seeded with mock reason
+// options (labelled by the mock flow) and the submits below advance
+// it through canned steps instead of calling TDLib.
+void openReportBox(int64_t chatId, int64_t messageId) {
+    g_reportBox = telim::completion::ReportBoxState{};
+    g_reportBox.open = true;
+    g_reportBox.chatId = chatId;
+    g_reportBox.messageIds = {messageId};
+    if (g_mock) {
+        g_reportBox.title = "Why are you reporting this? (MOCK)";
+        g_reportBox.options = {
+            {"mock-spam", "Spam"},
+            {"mock-violence", "Violence"},
+            {"mock-other", "Other"},
+        };
+        g_reportBox.requestSent = true;
+    }
+}
+
+// Boxes-A (mock only): advance the report box one canned step, in
+// place of a server ReportChatResult. Options -> Text (details
+// required) -> Done; Messages -> Done.
+void mockAdvanceReport() {
+    using telim::completion::ReportStep;
+    if (g_reportBox.step == ReportStep::Options) {
+        g_reportBox.step = ReportStep::Text;
+        g_reportBox.textOptional = false;
+        g_reportBox.details[0] = '\0';
+        g_reportBox.detailsError = false;
+    } else if (g_reportBox.step == ReportStep::Text ||
+               g_reportBox.step == ReportStep::Messages) {
+        g_reportBox.step = ReportStep::Done;
+    }
+}
+
+// Boxes-A: open the unpin confirm box for one message.
+void openUnpinBox(int64_t chatId, int64_t messageId) {
+    g_unpinBox = telim::completion::UnpinMessageState{};
+    g_unpinBox.open = true;
+    g_unpinBox.chatId = chatId;
+    g_unpinBox.messageId = messageId;
+}
+
 // Execute one message context-menu action (menu::MenuAction), returned
 // by the history module. Forward opens the share box; Edit arms the
 // composer's edit mode; Delete opens the delete box (drawn by
@@ -1834,6 +2053,35 @@ void executeMessageMenuAction(cui_ctx *ui, int action, int64_t chatId,
             g_pinBox.chatId = chatId;
             g_pinBox.messageId = messageId;
             break;
+        case MenuAction::kUnpinMessage:  // boxes-A
+            openUnpinBox(chatId, messageId);
+            break;
+        case MenuAction::kReportMessage:  // boxes-A
+            openReportBox(chatId, messageId);
+            break;
+        case MenuAction::kTranslate: {
+            // Open the translate box for this message (Boxes B).
+            // Live: translateMessageText via requestTranslate (the
+            // response lands via applyTranslateResponse). Mock: the
+            // canned table in seedMockTranslate.
+            const telim::data::Message *m = nullptr;
+            if (const telim::data::Chat *c = g_session.chat(chatId))
+                m = telim::history::findMessageInWindow(*c, messageId);
+            if (!m || m->text.empty()) break;
+            g_translateBox = telim::boxesb::TranslateState{};
+            g_translateBox.open = true;
+            g_translateBox.chatId = chatId;
+            g_translateBox.messageId = messageId;
+            g_translateBox.originalText = m->text;
+            if (g_mock) {
+                telim::boxesb::seedMockTranslate(g_translateBox, chatId,
+                                                 messageId, m->text);
+            } else {
+                (void)telim::boxesb::requestTranslate(g_api,
+                                                      g_translateBox);
+            }
+            break;
+        }
         default:
             break;
     }
@@ -1858,11 +2106,47 @@ void executeKeyboardAction(cui_ctx *ui,
                     telim::Json::makeStr("callbackQueryPayloadData"));
         payload.set("data", telim::Json::makeStr(b.data));
         g_api.bots().getCallbackQueryAnswer(chatId, messageId, payload);
-    } else if (b.type == "url" || b.type == "webApp" ||
-               b.type == "loginUrl") {
+    } else if (b.type == "url" || b.type == "webApp") {
         if (!b.url.empty()) {
             cui_set_clipboard_text(ui, b.url.c_str());
             cui_toast_ex(ui, "Link copied to clipboard", nullptr);
+        }
+    } else if (b.type == "loginUrl") {
+        // "Log in with Telegram" button (Boxes B): open the URL-auth
+        // box instead of copying the link. Live: getLoginUrlInfo
+        // first (the box shows the domain / write-access request);
+        // mock: the seeded confirm screen. button_id is the button's
+        // flattened row-major index in the inline keyboard (TDLib
+        // counts buttons across rows in order — the same index
+        // getLoginUrlInfo expects).
+        int64_t buttonId = 0;
+        if (const telim::data::Chat *c = g_session.chat(chatId)) {
+            if (const telim::data::Message *m =
+                    telim::history::findMessageInWindow(*c, messageId)) {
+                telim::chathelpers::InlineKeyboard kb =
+                    telim::chathelpers::parseReplyMarkup(
+                        m->replyMarkupJson);
+                int64_t idx = 0;
+                for (size_t r = 0; r < kb.rows.size(); r++) {
+                    for (size_t col = 0; col < kb.rows[r].size();
+                         col++, idx++) {
+                        if ((int)r == ka.row && (int)col == ka.col)
+                            buttonId = idx;
+                    }
+                }
+            }
+        }
+        g_urlAuthBox = telim::boxesb::UrlAuthState{};
+        g_urlAuthBox.open = true;
+        g_urlAuthBox.variant = telim::boxesb::UrlAuthVariant::LoginConfirm;
+        g_urlAuthBox.chatId = chatId;
+        g_urlAuthBox.messageId = messageId;
+        g_urlAuthBox.buttonId = buttonId;
+        g_urlAuthBox.url = b.url;
+        if (g_mock) {
+            telim::boxesb::seedMockUrlAuthLogin(g_urlAuthBox);
+        } else {
+            (void)telim::boxesb::requestUrlAuthInfo(g_api, g_urlAuthBox);
         }
     } else if (b.type == "text") {
         sendTextOrMock(chatId, b.text, 0);
@@ -2086,15 +2370,64 @@ void drawOverlayBoxes(cui_ctx *ui) {
             cui_toast_ex(ui, "Sent", nullptr);
         }
     }
-    // Pin-message confirm box.
+    // Pin-message confirm box. Optimistic: flip the message's pinned
+    // flag locally and show the pinned bar at once (the server echo
+    // via updateMessageIsPinned confirms it); mock mode is local-only.
     if (g_pinBox.open) {
         int res = telim::completion::drawPinMessageBox(ui, g_pinBox);
         if (res == 1) {
             if (!g_mock)
                 g_api.pinChatMessage(g_pinBox.chatId, g_pinBox.messageId,
                                      g_pinBox.disableNotification, false);
+            g_session.applyMessageIsPinned(g_pinBox.chatId,
+                                           g_pinBox.messageId, true);
+            if (g_pinBox.chatId == g_selectedChatId) {
+                g_historyState.pinnedMessageId = g_pinBox.messageId;
+                if (const telim::data::Chat *c =
+                        g_session.chat(g_pinBox.chatId)) {
+                    if (const auto *m =
+                            telim::history::findMessageInWindow(
+                                *c, g_pinBox.messageId))
+                        g_historyState.pinnedText = m->text;
+                }
+                g_historyState.pinnedBarDismissed = false;
+            }
             cui_toast_ex(ui, "Message pinned", nullptr);
         }
+    }
+    // Unpin-message confirm box (boxes-A). Optimistic local flip +
+    // pinned-bar clear, same as pin; the server echo confirms it.
+    if (g_unpinBox.open) {
+        int res = telim::completion::drawUnpinMessageBox(ui, g_unpinBox);
+        if (res == 1) {
+            if (!g_mock)
+                g_api.unpinChatMessage(g_unpinBox.chatId,
+                                       g_unpinBox.messageId);
+            g_session.applyMessageIsPinned(g_unpinBox.chatId,
+                                           g_unpinBox.messageId, false);
+            if (g_unpinBox.messageId == g_historyState.pinnedMessageId) {
+                g_historyState.pinnedMessageId = 0;
+                g_historyState.pinnedText.clear();
+            }
+            cui_toast_ex(ui, "Message unpinned", nullptr);
+        }
+    }
+    // Report box (boxes-A). Live: the first request goes out on open
+    // and each submit re-issues reportChat for the next step. Mock:
+    // canned steps (see openReportBox / mockAdvanceReport) — no
+    // TDLib call is ever made offline.
+    if (g_reportBox.open) {
+        if (!g_reportBox.requestSent && !g_mock)
+            telim::completion::requestReport(g_api, g_reportBox);
+        telim::completion::ReportBoxAction ra =
+            telim::completion::drawReportBox(ui, g_reportBox);
+        if (ra.submit) {
+            if (g_mock)
+                mockAdvanceReport();
+            else
+                telim::completion::requestReport(g_api, g_reportBox);
+        }
+        if (ra.close) g_reportBox.open = false;
     }
     if (g_newChatBoxOpen) {
         telim::boxes::PeerListBoxOpts opts;
@@ -2135,6 +2468,174 @@ void drawOverlayBoxes(cui_ctx *ui) {
             } else if (g_session.chat(chatId)) {
                 g_session.applyDeleteMessages(chatId, {msgId});
             }
+        }
+    }
+    // Boxes B tranche — ringtones, self-destruction TTL, username,
+    // translate, URL auth. Live requests go through ApiWrap; mock
+    // mode seeds labelled mock rows and never sends anything.
+    if (g_ringtonesBox.open) {
+        if (!g_ringtonesBox.loaded && !g_mock)
+            (void)telim::boxesb::requestRingtones(g_api, g_ringtonesBox);
+        int res = telim::boxesb::drawRingtonesBox(ui, g_ringtonesBox,
+                                                  g_mock);
+        if (g_ringtonesBox.uploadPending && !g_mock) {
+            g_ringtonesBox.uploadPending = false;
+            telim::Json file = telim::Json::makeObj();
+            file.set("@type", telim::Json::makeStr("inputFileLocal"));
+            file.set("path",
+                     telim::Json::makeStr(g_ringtonesBox.uploadPath));
+            g_ringtonesBox.uploadExtra =
+                g_api.ringtones().addSavedNotificationSound(file);
+        }
+        if (g_ringtonesBox.deletePendingId != 0) {
+            int64_t id = g_ringtonesBox.deletePendingId;
+            g_ringtonesBox.deletePendingId = 0;
+            if (!g_mock)
+                (void)g_api.ringtones().removeSavedNotificationSound(id);
+            for (size_t i = 0; i < g_ringtonesBox.sounds.size(); i++) {
+                if (g_ringtonesBox.sounds[i].id == id) {
+                    g_ringtonesBox.sounds.erase(
+                        g_ringtonesBox.sounds.begin() +
+                        (std::ptrdiff_t)i);
+                    break;
+                }
+            }
+            g_ringtonesBox.selected = 0;
+            cui_toast_ex(ui, "Ringtone deleted", nullptr);
+        }
+        if (res == 1) {
+            int64_t soundId =
+                telim::boxesb::ringtonesSelectedSoundId(g_ringtonesBox);
+            if (!g_mock) {
+                if (g_ringtonesBox.chatId != 0) {
+                    (void)g_api.setChatNotificationSound(
+                        g_ringtonesBox.chatId, soundId);
+                } else {
+                    telim::Json scope = telim::Json::makeObj();
+                    scope.set("@type", telim::Json::makeStr(
+                                           g_ringtonesBox.scopeType));
+                    (void)g_api.settings().setScopeNotificationSettings(
+                        scope,
+                        telim::api::buildScopeSoundSettings(soundId));
+                }
+            }
+            cui_toast_ex(ui, "Notification sound saved", nullptr);
+        }
+    }
+    if (g_selfDestructBox.open) {
+        // Live: the current value arrives in LiveInfo (accountTtl /
+        // sessions); sync it into the box and clear the loading
+        // state. Mock mode seeds the value at open time instead.
+        if (g_selfDestructBox.loading && !g_mock) {
+            if (g_selfDestructBox.kind ==
+                telim::boxesb::SelfDestructKind::Account) {
+                const telim::Json &at = g_api.liveInfo().accountTtl;
+                if (at.isObject()) {
+                    const telim::Json *days = at.find("days");
+                    if (days) {
+                        g_selfDestructBox.currentDays = (int)days->asInt();
+                        g_selfDestructBox.selected =
+                            telim::boxesb::selfDestructNearestOption(
+                                g_selfDestructBox.kind,
+                                g_selfDestructBox.currentDays);
+                        g_selfDestructBox.loading = false;
+                    }
+                }
+            } else {
+                const telim::Json &s = g_api.liveInfo().sessions;
+                if (s.isObject()) {
+                    const telim::Json *ttl =
+                        s.find("inactive_session_ttl_days");
+                    if (ttl) {
+                        g_selfDestructBox.currentDays = (int)ttl->asInt();
+                        g_selfDestructBox.selected =
+                            telim::boxesb::selfDestructNearestOption(
+                                g_selfDestructBox.kind,
+                                g_selfDestructBox.currentDays);
+                        g_selfDestructBox.loading = false;
+                    }
+                }
+            }
+        }
+        int res = telim::boxesb::drawSelfDestructBox(ui, g_selfDestructBox,
+                                                     g_mock);
+        if (res == 1) {
+            std::vector<int> opts = telim::boxesb::selfDestructOptions(
+                g_selfDestructBox.kind);
+            int days = opts[(size_t)g_selfDestructBox.selected];
+            if (!g_mock) {
+                if (g_selfDestructBox.kind ==
+                    telim::boxesb::SelfDestructKind::Account) {
+                    telim::Json ttl = telim::Json::makeObj();
+                    ttl.set("@type", telim::Json::makeStr("accountTtl"));
+                    ttl.set("days", telim::Json::makeInt(days));
+                    (void)g_api.settings().setAccountTtl(ttl);
+                } else {
+                    (void)g_api.settings().setInactiveSessionTtl(days);
+                }
+            }
+            g_selfDestructBox.currentDays = days;
+            cui_toast_ex(ui, "Saved", nullptr);
+        } else if (res == 2) {
+            // "Delete my account now" confirmed (live only — mock
+            // mode never reaches here; the box refuses first).
+            if (!g_mock) {
+                (void)g_api.settings().deleteAccount(
+                    "Manual", g_selfDestructBox.deletePassword);
+                cui_toast_ex(ui, "Account deletion requested", nullptr);
+            }
+        }
+    }
+    if (g_usernameBox.open) {
+        if (g_usernameBox.checkRequested) {
+            g_usernameBox.checkRequested = false;
+            if (!g_mock)
+                (void)telim::boxesb::requestUsernameCheck(g_api,
+                                                          g_usernameBox);
+        }
+        int res = telim::boxesb::drawUsernameBox(ui, g_usernameBox, g_mock);
+        if (res == 1) {
+            std::string name = g_usernameBox.field;
+            if (!g_mock) {
+                if (g_usernameBox.isSupergroup)
+                    (void)g_api.usernames().setSupergroupUsername(
+                        g_usernameBox.supergroupId, name);
+                else
+                    (void)g_api.usernames().setUsername(name);
+            }
+            g_usernameBox.currentUsername = name;
+            cui_toast_ex(ui, "Username saved", nullptr);
+        }
+    }
+    if (g_translateBox.open) {
+        if (g_translateBox.retranslateRequested) {
+            g_translateBox.retranslateRequested = false;
+            if (!g_mock)
+                (void)telim::boxesb::requestTranslate(g_api,
+                                                      g_translateBox);
+        }
+        (void)telim::boxesb::drawTranslateBox(ui, g_translateBox, g_mock);
+    }
+    if (g_urlAuthBox.open) {
+        if (g_urlAuthBox.variant ==
+                telim::boxesb::UrlAuthVariant::LoginConfirm &&
+            !g_urlAuthBox.infoLoaded && !g_mock)
+            (void)telim::boxesb::requestUrlAuthInfo(g_api, g_urlAuthBox);
+        int res = telim::boxesb::drawUrlAuthBox(ui, g_urlAuthBox, g_mock);
+        if (res == 2 && !g_mock) {
+            // Log in pressed: getLoginUrl (the response lands via
+            // applyUrlAuthResponse, step=Done, resultUrl shown).
+            g_urlAuthBox.pendingExtra = g_api.urlAuth().getLoginUrl(
+                g_urlAuthBox.chatId, g_urlAuthBox.messageId,
+                g_urlAuthBox.buttonId, g_urlAuthBox.allowWriteAccess);
+            g_urlAuthBox.step = telim::boxesb::UrlAuthStep::Loading;
+        } else if (res == 3 && !g_mock) {
+            (void)g_api.urlAuth().sharePhoneNumber(
+                g_urlAuthBox.phoneUserId);
+            g_urlAuthBox.step = telim::boxesb::UrlAuthStep::Done;
+            cui_toast_ex(ui, "Phone number shared", nullptr);
+        } else if (res == 4) {
+            cui_toast_ex(ui, "Link copied to clipboard", nullptr);
         }
     }
     // Completion B — "New secret chat": pick a contact, then
@@ -2719,6 +3220,11 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
         g_historyState.pinnedRequestedForChat = chat.id;
         g_historyState.pinnedMessageId = chat.messages.front().id;
         g_historyState.pinnedText = chat.messages.front().text;
+        // Boxes-A: the mock pin also flips the message's own pinned
+        // flag (as the live updateMessageIsPinned path does), so the
+        // message menu offers "Unpin message" for it.
+        g_session.applyMessageIsPinned(chat.id, chat.messages.front().id,
+                                       true);
     }
     g_historyState.connected =
         !g_mock && g_td.authState() == AuthState::Ready;
@@ -2728,12 +3234,18 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
     // GIF tab live drive (completion tranche): resolve the GIF search
     // bot once (option -> searchPublicChat), then issue debounced
     // inline queries for the picker search text. Mock mode seeds rows
-    // directly and never issues a request.
+    // directly and never issues a request. Boxes-A: the saved GIFs
+    // (getSavedAnimations) are requested once per picker open in live
+    // mode; mock mode reads the seeded Session list.
     if (g_historyState.pickerOpen &&
         g_historyState.picker.tab == telim::chathelpers::PickerTab::Gifs) {
         if (g_mock) {
             telim::completion::seedMockGifResults(g_gifTab);
         } else {
+            if (!g_gifTab.savedRequested) {
+                g_gifTab.savedRequested = true;
+                g_gifTab.savedPendingExtra = g_api.requestSavedAnimations();
+            }
             if (g_gifTab.botUsername.empty())
                 g_gifTab.botUsername = g_session.optionString(
                     "animation_search_bot_username");
@@ -2828,6 +3340,40 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
             m.date = (int64_t)std::time(nullptr);
             m.status = telim::data::Message::Status::Sent;
             g_session.addMessage(chat.id, m);
+        }
+    }
+    // Boxes-A: per-sticker cell pick / saved-GIF pick. Live: send by
+    // file id via ApiWrap. Mock: a local echo row (the sticker/GIF
+    // itself cannot be produced offline).
+    if (action.stickerChosen) {
+        if (!g_mock) {
+            g_api.sendSticker(chat.id, (int32_t)action.stickerFileId,
+                              action.stickerEmoji);
+        } else {
+            telim::data::Message m;
+            m.id = nextMockMsgId();
+            m.text = action.stickerEmoji.empty()
+                         ? "[Sticker]"
+                         : action.stickerEmoji;
+            m.mine = true;
+            m.date = (int64_t)std::time(nullptr);
+            m.status = telim::data::Message::Status::Sent;
+            g_session.addMessage(chat.id, m);
+            cui_toast_ex(ui, "Sticker sent (mock)", nullptr);
+        }
+    }
+    if (action.savedGifChosen) {
+        if (!g_mock) {
+            g_api.sendAnimation(chat.id, action.savedGifFileId);
+        } else {
+            telim::data::Message m;
+            m.id = nextMockMsgId();
+            m.text = "GIF";
+            m.mine = true;
+            m.date = (int64_t)std::time(nullptr);
+            m.status = telim::data::Message::Status::Sent;
+            g_session.addMessage(chat.id, m);
+            cui_toast_ex(ui, "GIF sent (mock)", nullptr);
         }
     }
     if (!action.sendText.empty()) {
@@ -3576,6 +4122,10 @@ void draw_features(cui_ctx *ui) {
                                         g_api, g_mock);
     telim::payments::drawPaymentsDialog(ui, g_paymentState, g_session,
                                         g_api, g_mock);
+    // Boxes group C: story drafts/privacy, reactions settings, star
+    // gift, sticker creator, future owner (each guards on its own
+    // state.open).
+    telim::boxes_c::drawBoxesC(ui, g_boxesCState, &g_api, g_mock);
     // Instant View + export (gated on the state open flags).
     if (g_ivState.open)
         telim::iv::drawInstantView(ui, g_ivState, g_td, g_mock);
@@ -4060,6 +4610,55 @@ void frame(cui_ctx *ui, void *) {
         g_settingsUi.accountsRequested = false;
         g_accountsOpen = true;
     }
+    // Boxes B tranche: settings screens raise these flags during
+    // drawSettings; consume them here and open the box.
+    if (g_settingsUi.ringtonesRequested) {
+        g_settingsUi.ringtonesRequested = false;
+        g_ringtonesBox = telim::boxesb::RingtonesState{};
+        g_ringtonesBox.open = true;
+        g_ringtonesBox.chatId = 0;
+        g_ringtonesBox.scopeType =
+            g_settingsUi.notifType == 1
+                ? "notificationSettingsScopeGroupChats"
+                : g_settingsUi.notifType == 2
+                      ? "notificationSettingsScopeChannelChats"
+                      : "notificationSettingsScopePrivateChats";
+        if (g_mock) telim::boxesb::seedMockRingtones(g_ringtonesBox);
+    }
+    if (g_settingsUi.selfDestructRequested != 0) {
+        int kind = g_settingsUi.selfDestructRequested;
+        g_settingsUi.selfDestructRequested = 0;
+        g_selfDestructBox = telim::boxesb::SelfDestructState{};
+        g_selfDestructBox.open = true;
+        g_selfDestructBox.kind =
+            kind == 2 ? telim::boxesb::SelfDestructKind::Sessions
+                      : telim::boxesb::SelfDestructKind::Account;
+        if (g_mock)
+            telim::boxesb::seedMockSelfDestruct(g_selfDestructBox);
+        else
+            g_selfDestructBox.loading = true;  // filled from LiveInfo
+                                               // in drawOverlayBoxes
+    }
+    if (g_settingsUi.usernameRequested) {
+        g_settingsUi.usernameRequested = false;
+        g_usernameBox = telim::boxesb::UsernameState{};
+        g_usernameBox.open = true;
+        g_usernameBox.chatId = g_session.myUserId();
+        if (g_mock) {
+            telim::boxesb::seedMockUsername(g_usernameBox);
+        } else if (const telim::data::PeerFull *full =
+                       g_session.peerFull(g_session.myUserId())) {
+            if (!full->usernames.empty()) {
+                g_usernameBox.currentUsername = full->usernames.front();
+                g_usernameBox.otherUsernames.assign(
+                    full->usernames.begin() + 1, full->usernames.end());
+                std::snprintf(g_usernameBox.field,
+                              sizeof g_usernameBox.field, "%s",
+                              g_usernameBox.currentUsername.c_str());
+                g_usernameBox.fieldPrev = g_usernameBox.field;
+            }
+        }
+    }
     // MPRIS (Completion B): dispatch pending bus messages + emit
     // property changes. Quit/Raise from a media client act like the
     // tray actions. pump() is a no-op while the service is disabled.
@@ -4503,6 +5102,87 @@ int main(int argc, char **argv) {
         telim::inline_bots::seedMockAttachBots(g_inlineBotsState);
         g_inlineBotsState.attachMenuOpen = true;
     }
+    // Boxes-A dev overrides (mock mode): TELIM_DEBUG_REPORT[=
+    // options|text|messages|done] opens the report box for the first
+    // message of the selected chat (mock reason options; the step
+    // argument jumps straight to that step for screenshots);
+    // TELIM_DEBUG_UNPIN=1 pins the first message and opens the unpin
+    // box; TELIM_DEBUG_CALENDAR=1 opens the calendar jump dialog with
+    // mock days from the selected chat; TELIM_DEBUG_GIFS=1 opens the
+    // picker on the GIFs tab (saved GIFs seeded in seedMockData);
+    // TELIM_DEBUG_STICKERS=1 opens the picker on the Stickers tab
+    // (mock set with per-sticker cells seeded in seedMockData).
+    // These run before the first frame, so g_selectedChatId may still
+    // be 0 unless TELIM_DEBUG_CHAT was passed — fall back to the
+    // default-selected chat.
+    int64_t boxesAChatId =
+        g_selectedChatId != 0
+            ? g_selectedChatId
+            : (g_selected >= 0 &&
+               g_selected < (int)g_session.chats().size()
+                   ? g_session.chats()[g_selected].id
+                   : 0);
+    if (const char *dr = std::getenv("TELIM_DEBUG_REPORT")) {
+        if (const telim::data::Chat *c = g_session.chat(boxesAChatId)) {
+            if (!c->messages.empty()) {
+                openReportBox(boxesAChatId, c->messages.front().id);
+                std::string step = dr;
+                if (step == "text") {
+                    g_reportBox.step =
+                        telim::completion::ReportStep::Text;
+                    g_reportBox.optionId = "mock-spam";
+                    g_reportBox.textOptional = false;
+                } else if (step == "messages") {
+                    g_reportBox.step =
+                        telim::completion::ReportStep::Messages;
+                    g_reportBox.optionId = "mock-spam";
+                    for (const auto &m : c->messages) {
+                        if (g_reportBox.messageChoices.size() >= 5) break;
+                        std::string label = m.text;
+                        if (label.size() > 80)
+                            label = label.substr(0, 80) + "…";
+                        if (label.empty()) label = "(message)";
+                        g_reportBox.messageChoices.push_back({m.id, label});
+                    }
+                    g_reportBox.messageSelected.assign(
+                        g_reportBox.messageChoices.size(), false);
+                } else if (step == "done") {
+                    g_reportBox.step = telim::completion::ReportStep::Done;
+                }
+            }
+        }
+    }
+    if (std::getenv("TELIM_DEBUG_UNPIN")) {
+        if (const telim::data::Chat *c = g_session.chat(boxesAChatId)) {
+            if (!c->messages.empty()) {
+                int64_t mid = c->messages.front().id;
+                g_session.applyMessageIsPinned(boxesAChatId, mid, true);
+                g_historyState.pinnedMessageId = mid;
+                g_historyState.pinnedText = c->messages.front().text;
+                // Keep drawHistory from re-requesting (and clearing)
+                // the pinned bar for this chat.
+                g_historyState.pinnedRequestedForChat = boxesAChatId;
+                openUnpinBox(boxesAChatId, mid);
+            }
+        }
+    }
+    if (std::getenv("TELIM_DEBUG_CALENDAR")) {
+        if (const telim::data::Chat *c = g_session.chat(boxesAChatId)) {
+            telim::completion::seedCalendarDays(g_historyState.calendar,
+                                                c->messages);
+            g_historyState.calendar.open = true;
+            g_historyState.calendar.chatId = boxesAChatId;
+        }
+    }
+    if (std::getenv("TELIM_DEBUG_GIFS")) {
+        g_historyState.pickerOpen = true;
+        g_historyState.picker.tab = telim::chathelpers::PickerTab::Gifs;
+        telim::completion::seedMockGifResults(g_gifTab);
+    }
+    if (std::getenv("TELIM_DEBUG_STICKERS")) {
+        g_historyState.pickerOpen = true;
+        g_historyState.picker.tab = telim::chathelpers::PickerTab::Stickers;
+    }
     // TELIM_DEBUG_WIDGET=1 seeds the mock widget and opens the bubble;
     // TELIM_DEBUG_BOTWIDGET=<bot name> opens the bot profile widget
     // page.
@@ -4712,6 +5392,78 @@ int main(int argc, char **argv) {
                                : telim::chathelpers::PickerTab::Masks;
             }
         }
+    }
+    // Boxes B tranche dev overrides (mock mode only): one trigger
+    // per box so headless screenshots can open them without a
+    // network. TELIM_DEBUG_RINGTONES=1 opens the ringtones box;
+    // TELIM_DEBUG_TTL=1 opens the account self-destruction box
+    // (=sessions opens the sessions-TTL half);
+    // TELIM_DEBUG_USERNAME=1 opens the username box;
+    // TELIM_DEBUG_TRANSLATE=1 opens the translate box on Alice's
+    // message 2 with its canned French result;
+    // TELIM_DEBUG_URLAUTH=1 opens the login-confirm box (=phone the
+    // phone-share confirm, =link the open-link confirm).
+    if (g_mock) {
+        if (std::getenv("TELIM_DEBUG_RINGTONES")) {
+            g_ringtonesBox = telim::boxesb::RingtonesState{};
+            g_ringtonesBox.open = true;
+            telim::boxesb::seedMockRingtones(g_ringtonesBox);
+        }
+        if (const char *ttl = std::getenv("TELIM_DEBUG_TTL")) {
+            g_selfDestructBox = telim::boxesb::SelfDestructState{};
+            g_selfDestructBox.open = true;
+            g_selfDestructBox.kind =
+                std::string(ttl) == "sessions"
+                    ? telim::boxesb::SelfDestructKind::Sessions
+                    : telim::boxesb::SelfDestructKind::Account;
+            telim::boxesb::seedMockSelfDestruct(g_selfDestructBox);
+        }
+        if (std::getenv("TELIM_DEBUG_USERNAME")) {
+            g_usernameBox = telim::boxesb::UsernameState{};
+            g_usernameBox.open = true;
+            telim::boxesb::seedMockUsername(g_usernameBox);
+            // Show a new name being checked (available) rather than
+            // the unchanged current one, so the screenshot shows the
+            // green available state with Save enabled.
+            std::snprintf(g_usernameBox.field,
+                          sizeof g_usernameBox.field, "newname123");
+            g_usernameBox.fieldPrev.clear();
+        }
+        if (std::getenv("TELIM_DEBUG_TRANSLATE")) {
+            g_translateBox = telim::boxesb::TranslateState{};
+            g_translateBox.open = true;
+            telim::boxesb::seedMockTranslate(
+                g_translateBox, -2, 2,
+                "The chat component looks perfect for Telim");
+        }
+        if (const char *ua = std::getenv("TELIM_DEBUG_URLAUTH")) {
+            std::string v = ua;
+            g_urlAuthBox = telim::boxesb::UrlAuthState{};
+            g_urlAuthBox.open = true;
+            if (v == "phone")
+                telim::boxesb::seedMockUrlAuthPhone(g_urlAuthBox,
+                                                    "ExampleBot");
+            else if (v == "link")
+                telim::boxesb::seedMockUrlAuthLink(
+                    g_urlAuthBox, "https://example.com/login");
+            else
+                telim::boxesb::seedMockUrlAuthLogin(g_urlAuthBox);
+        }
+    // Boxes group C dev overrides (mock mode only): one trigger per
+    // box/screen, each seeding mock data and opening that box so it can
+    // be screenshotted without a network.
+        if (std::getenv("TELIM_DEBUG_STORY_DRAFT"))
+            telim::boxes_c::seedMockStoryDrafts(g_boxesCState.storyDraft);
+        if (std::getenv("TELIM_DEBUG_STORY_PRIVACY"))
+            telim::boxes_c::seedMockStoryPrivacy(g_boxesCState.storyPrivacy);
+        if (std::getenv("TELIM_DEBUG_REACTIONS_SETTINGS"))
+            telim::boxes_c::seedMockReactionsSettings(g_boxesCState.reactions);
+        if (std::getenv("TELIM_DEBUG_STAR_GIFT"))
+            telim::boxes_c::seedMockStarGifts(g_boxesCState.starGift);
+        if (std::getenv("TELIM_DEBUG_STICKER_CREATOR"))
+            telim::boxes_c::seedMockStickerCreator(g_boxesCState.stickerCreator);
+        if (std::getenv("TELIM_DEBUG_OWNER"))
+            telim::boxes_c::seedMockFutureOwner(g_boxesCState.futureOwner);
     }
     cui_app_desc desc{};
     desc.title = "Telim";

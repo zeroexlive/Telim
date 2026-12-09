@@ -5,7 +5,10 @@
 
 #include "managers.h"
 
+#include <cstdio>
+#include <ctime>
 #include <random>
+#include <utility>
 
 namespace telim::api {
 namespace {
@@ -259,6 +262,52 @@ int64_t StickersManager::addRecentSticker(bool isAttached, const Json &sticker) 
     Json r = req("addRecentSticker");
     r.set("is_attached", Json::makeBool(isAttached));
     r.set("sticker", sticker);
+    return td_.send(r);
+}
+
+// Boxes C: sticker-creator cluster (upload / cover / reorder / remove /
+// emoji mapping). `sticker`/`thumbnail` are InputFile objects.
+int64_t StickersManager::uploadStickerFile(int64_t userId,
+                                           const std::string &format,
+                                           const Json &sticker) {
+    Json r = req("uploadStickerFile");
+    r.set("user_id", Json::makeInt(userId));
+    r.set("sticker_format", typed(format));
+    r.set("sticker", sticker);
+    return td_.send(r);
+}
+
+int64_t StickersManager::setStickerSetThumbnail(int64_t userId,
+                                                const std::string &name,
+                                                const Json &thumbnail,
+                                                const std::string &format) {
+    Json r = req("setStickerSetThumbnail");
+    r.set("user_id", Json::makeInt(userId));
+    r.set("name", Json::makeStr(name));
+    r.set("thumbnail", thumbnail);
+    r.set("format", typed(format));
+    return td_.send(r);
+}
+
+int64_t StickersManager::setStickerPositionInSet(const Json &sticker,
+                                                 int32_t position) {
+    Json r = req("setStickerPositionInSet");
+    r.set("sticker", sticker);
+    r.set("position", Json::makeInt(position));
+    return td_.send(r);
+}
+
+int64_t StickersManager::removeStickerFromSet(const Json &sticker) {
+    Json r = req("removeStickerFromSet");
+    r.set("sticker", sticker);
+    return td_.send(r);
+}
+
+int64_t StickersManager::setStickerEmojis(const Json &sticker,
+                                          const std::string &emojis) {
+    Json r = req("setStickerEmojis");
+    r.set("sticker", sticker);
+    r.set("emojis", Json::makeStr(emojis));
     return td_.send(r);
 }
 
@@ -703,6 +752,35 @@ int64_t StoriesManager::getChatArchivedStories(int64_t chatId, int32_t fromStory
     return td_.send(r);
 }
 
+// Boxes C: story privacy (story_id only — no chat id in the scheme),
+// close friends, story albums.
+int64_t StoriesManager::setStoryPrivacySettings(int32_t storyId,
+                                                const Json &privacySettings) {
+    Json r = req("setStoryPrivacySettings");
+    r.set("story_id", Json::makeInt(storyId));
+    r.set("privacy_settings", privacySettings);
+    return td_.send(r);
+}
+
+int64_t StoriesManager::setCloseFriends(const std::vector<int64_t> &userIds) {
+    Json r = req("setCloseFriends");
+    r.set("user_ids", int64Array(userIds));
+    return td_.send(r);
+}
+
+int64_t StoriesManager::getCloseFriends() {
+    return td_.send(req("getCloseFriends"));
+}
+
+int64_t StoriesManager::createStoryAlbum(int64_t chatId, const std::string &name,
+                                         const std::vector<int32_t> &storyIds) {
+    Json r = req("createStoryAlbum");
+    r.set("story_poster_chat_id", Json::makeInt(chatId));
+    r.set("name", Json::makeStr(name));
+    r.set("story_ids", int32Array(storyIds));
+    return td_.send(r);
+}
+
 // ---------------------------------------------------------------- bots
 // tdesktop api/api_bots.*
 
@@ -940,6 +1018,102 @@ int64_t ReactionsManager::viewMessages(int64_t chatId,
     r.set("message_ids", int64Array(messageIds));
     r.set("source", source);
     r.set("force_read", Json::makeBool(forceRead));
+    return td_.send(r);
+}
+
+// Boxes C: favourite (quick) reaction + per-message available reactions.
+int64_t ReactionsManager::setDefaultReactionType(const std::string &emoji) {
+    Json r = req("setDefaultReactionType");
+    if (emoji.empty()) {
+        r.set("reaction_type", Json());  // null clears the default
+    } else {
+        Json t = req("reactionTypeEmoji");
+        t.set("emoji", Json::makeStr(emoji));
+        r.set("reaction_type", t);
+    }
+    return td_.send(r);
+}
+
+int64_t ReactionsManager::getMessageAvailableReactions(int64_t chatId,
+                                                       int64_t messageId,
+                                                       int32_t rowSize) {
+    Json r = req("getMessageAvailableReactions");
+    r.set("chat_id", Json::makeInt(chatId));
+    r.set("message_id", Json::makeInt(messageId));
+    r.set("row_size", Json::makeInt(rowSize));
+    return td_.send(r);
+}
+
+// ---------------------------------------------------------------- gifts
+// tdesktop boxes/ star-gift cluster — Boxes C.
+
+int64_t GiftsManager::getAvailableGifts() {
+    return td_.send(req("getAvailableGifts"));
+}
+
+int64_t GiftsManager::canSendGift(int64_t giftId) {
+    Json r = req("canSendGift");
+    r.set("gift_id", Json::makeInt(giftId));
+    return td_.send(r);
+}
+
+int64_t GiftsManager::sendGift(int64_t giftId, int64_t ownerId, bool ownerIsChat,
+                               const std::string &text, bool isPrivate,
+                               bool payForUpgrade) {
+    Json r = req("sendGift");
+    r.set("gift_id", Json::makeInt(giftId));
+    Json owner;
+    if (ownerIsChat) {
+        owner = req("messageSenderChat");
+        owner.set("chat_id", Json::makeInt(ownerId));
+    } else {
+        owner = req("messageSenderUser");
+        owner.set("user_id", Json::makeInt(ownerId));
+    }
+    r.set("owner_id", owner);
+    r.set("text", formattedText(text));
+    r.set("is_private", Json::makeBool(isPrivate));
+    r.set("pay_for_upgrade", Json::makeBool(payForUpgrade));
+    return td_.send(r);
+}
+
+int64_t GiftsManager::transferGift(const std::string &receivedGiftId,
+                                   int64_t newOwnerId, int64_t starCount) {
+    Json r = req("transferGift");
+    r.set("business_connection_id", Json::makeStr(""));
+    r.set("received_gift_id", Json::makeStr(receivedGiftId));
+    Json owner = req("messageSenderUser");
+    owner.set("user_id", Json::makeInt(newOwnerId));
+    r.set("new_owner_id", owner);
+    r.set("star_count", Json::makeInt(starCount));
+    return td_.send(r);
+}
+
+int64_t GiftsManager::getGiftCollections(const Json &ownerId) {
+    Json r = req("getGiftCollections");
+    r.set("owner_id", ownerId);
+    return td_.send(r);
+}
+
+// ---------------------------------------------------------------- ownership
+// tdesktop boxes/select_future_owner_box.cpp — Boxes C.
+
+int64_t OwnershipManager::canTransferOwnership() {
+    return td_.send(req("canTransferOwnership"));
+}
+
+int64_t OwnershipManager::transferChatOwnership(int64_t chatId, int64_t userId,
+                                                const std::string &password) {
+    Json r = req("transferChatOwnership");
+    r.set("chat_id", Json::makeInt(chatId));
+    r.set("user_id", Json::makeInt(userId));
+    r.set("password", Json::makeStr(password));
+    return td_.send(r);
+}
+
+int64_t OwnershipManager::getChatOwnerAfterLeaving(int64_t chatId) {
+    Json r = req("getChatOwnerAfterLeaving");
+    r.set("chat_id", Json::makeInt(chatId));
     return td_.send(r);
 }
 
@@ -1318,6 +1492,326 @@ int64_t SettingsManager::getAccountTtl() {
 int64_t SettingsManager::setAccountTtl(const Json &ttl) {
     Json r = req("setAccountTtl");
     r.set("ttl", ttl);
+    return td_.send(r);
+}
+
+int64_t SettingsManager::setInactiveSessionTtl(int32_t days) {
+    Json r = req("setInactiveSessionTtl");
+    r.set("inactive_session_ttl_days", Json::makeInt(days));
+    return td_.send(r);
+}
+
+int64_t SettingsManager::deleteAccount(const std::string &reason,
+                                       const std::string &password) {
+    Json r = req("deleteAccount");
+    r.set("reason", Json::makeStr(reason));
+    r.set("password", Json::makeStr(password));
+    return td_.send(r);
+}
+
+int64_t SettingsManager::confirmSession(int64_t sessionId) {
+    Json r = req("confirmSession");
+    r.set("session_id", Json::makeInt(sessionId));
+    return td_.send(r);
+}
+
+// ------------------------------------------------------------- boxes B
+// Ringtones (td_api.tl:15393-15404), username (td_api.tl:13129,
+// 16651, 16869, 17015), translate (td_api.tl:13685-13699), URL auth
+// (td_api.tl:14642-14650, 14959).
+
+NotificationSoundInfo parseNotificationSound(const Json &sound) {
+    NotificationSoundInfo info;
+    if (!sound.isObject() || sound.tdType() != "notificationSound")
+        return info;
+    if (const Json *v = sound.find("id")) info.id = v->asInt();
+    if (const Json *v = sound.find("duration")) info.duration = (int32_t)v->asInt();
+    if (const Json *v = sound.find("date")) info.date = (int32_t)v->asInt();
+    if (const Json *v = sound.find("title")) info.title = v->asString();
+    if (const Json *v = sound.find("data")) info.data = v->asString();
+    return info;
+}
+
+std::vector<NotificationSoundInfo> parseNotificationSounds(
+    const Json &sounds) {
+    std::vector<NotificationSoundInfo> out;
+    if (!sounds.isObject() || sounds.tdType() != "notificationSounds")
+        return out;
+    const Json *arr = sounds.find("notification_sounds");
+    if (!arr || !arr->isArray()) return out;
+    for (const Json &s : arr->arr) {
+        NotificationSoundInfo info = parseNotificationSound(s);
+        if (info.id != 0) out.push_back(info);
+    }
+    return out;
+}
+
+std::string ringtoneDisplayName(const NotificationSoundInfo &sound,
+                                bool isVoice) {
+    // tdesktop ExtractRingtoneName: file name without extension; when
+    // there is no usable name, "Audio" (or "Voice message") + date.
+    std::string name = sound.title;
+    size_t slash = name.find_last_of("/\\");
+    if (slash != std::string::npos) name = name.substr(slash + 1);
+    size_t dot = name.find_last_of('.');
+    if (dot != std::string::npos && dot > 0) name = name.substr(0, dot);
+    if (!name.empty()) return name;
+    std::string label = isVoice ? "Voice message" : "Audio";
+    if (sound.date > 0) {
+        std::time_t t = sound.date;
+        std::tm tmv{};
+        if (localtime_r(&t, &tmv)) {
+            char buf[32];
+            std::snprintf(buf, sizeof buf, "%04d-%02d-%02d",
+                          tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday);
+            label += " ";
+            label += buf;
+        }
+    }
+    return label;
+}
+
+Json buildScopeSoundSettings(int64_t soundId) {
+    Json ns = Json::makeObj();
+    ns.set("@type", Json::makeStr("scopeNotificationSettings"));
+    ns.set("mute_for", Json::makeInt(0));
+    ns.set("sound_id", Json::makeInt(soundId));
+    ns.set("show_preview", Json::makeBool(true));
+    ns.set("use_default_mute_stories", Json::makeBool(true));
+    ns.set("mute_stories", Json::makeBool(false));
+    ns.set("story_sound_id", Json::makeInt(-1));
+    ns.set("show_story_poster", Json::makeBool(true));
+    ns.set("disable_pinned_message_notifications", Json::makeBool(false));
+    ns.set("disable_mention_notifications", Json::makeBool(false));
+    return ns;
+}
+
+Json buildChatSoundSettings(int64_t soundId) {
+    Json ns = Json::makeObj();
+    ns.set("@type", Json::makeStr("chatNotificationSettings"));
+    ns.set("use_default_mute_for", Json::makeBool(true));
+    ns.set("mute_for", Json::makeInt(0));
+    // Default (-1) is "use the scope value": use_default_sound=true.
+    // No sound (0) and a custom id are explicit values.
+    ns.set("use_default_sound", Json::makeBool(soundId == -1));
+    ns.set("sound_id", Json::makeInt(soundId == -1 ? 0 : soundId));
+    ns.set("use_default_show_preview", Json::makeBool(true));
+    ns.set("show_preview", Json::makeBool(true));
+    ns.set("use_default_mute_stories", Json::makeBool(true));
+    ns.set("mute_stories", Json::makeBool(false));
+    ns.set("use_default_story_sound", Json::makeBool(true));
+    ns.set("story_sound_id", Json::makeInt(0));
+    ns.set("use_default_show_story_poster", Json::makeBool(true));
+    ns.set("show_story_poster", Json::makeBool(true));
+    ns.set("use_default_disable_pinned_message_notifications",
+           Json::makeBool(true));
+    ns.set("disable_pinned_message_notifications", Json::makeBool(false));
+    ns.set("use_default_disable_mention_notifications",
+           Json::makeBool(true));
+    ns.set("disable_mention_notifications", Json::makeBool(false));
+    return ns;
+}
+
+int64_t RingtonesManager::getSavedNotificationSounds() {
+    return td_.send(req("getSavedNotificationSounds"));
+}
+
+int64_t RingtonesManager::getSavedNotificationSound(int64_t soundId) {
+    Json r = req("getSavedNotificationSound");
+    r.set("notification_sound_id", Json::makeInt(soundId));
+    return td_.send(r);
+}
+
+int64_t RingtonesManager::addSavedNotificationSound(const Json &sound) {
+    Json r = req("addSavedNotificationSound");
+    r.set("sound", sound);
+    return td_.send(r);
+}
+
+int64_t RingtonesManager::removeSavedNotificationSound(int64_t soundId) {
+    Json r = req("removeSavedNotificationSound");
+    r.set("notification_sound_id", Json::makeInt(soundId));
+    return td_.send(r);
+}
+
+UsernameLocalCheck validateUsernameLocal(const std::string &username) {
+    if (username.size() < 5) return UsernameLocalCheck::TooShort;
+    if (username.size() > 32) return UsernameLocalCheck::TooLong;
+    if (!((username[0] >= 'a' && username[0] <= 'z') ||
+          (username[0] >= 'A' && username[0] <= 'Z')))
+        return UsernameLocalCheck::BadSymbols;
+    for (char c : username) {
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '_';
+        if (!ok) return UsernameLocalCheck::BadSymbols;
+    }
+    return UsernameLocalCheck::Ok;
+}
+
+UsernameCheckResult parseUsernameCheckResult(const Json &result) {
+    if (!result.isObject()) return UsernameCheckResult::Unknown;
+    std::string t = result.tdType();
+    if (t == "checkChatUsernameResultOk") return UsernameCheckResult::Ok;
+    if (t == "checkChatUsernameResultUsernameInvalid")
+        return UsernameCheckResult::Invalid;
+    if (t == "checkChatUsernameResultUsernameOccupied")
+        return UsernameCheckResult::Occupied;
+    if (t == "checkChatUsernameResultUsernamePurchasable")
+        return UsernameCheckResult::Purchasable;
+    if (t == "checkChatUsernameResultPublicChatsTooMany")
+        return UsernameCheckResult::PublicChatsTooMany;
+    if (t == "checkChatUsernameResultPublicGroupsUnavailable")
+        return UsernameCheckResult::PublicGroupsUnavailable;
+    return UsernameCheckResult::Unknown;
+}
+
+int64_t UsernameManager::checkChatUsername(int64_t chatId,
+                                           const std::string &username) {
+    Json r = req("checkChatUsername");
+    r.set("chat_id", Json::makeInt(chatId));
+    r.set("username", Json::makeStr(username));
+    return td_.send(r);
+}
+
+int64_t UsernameManager::setUsername(const std::string &username) {
+    Json r = req("setUsername");
+    r.set("username", Json::makeStr(username));
+    return td_.send(r);
+}
+
+int64_t UsernameManager::setSupergroupUsername(int64_t supergroupId,
+                                               const std::string &username) {
+    Json r = req("setSupergroupUsername");
+    r.set("supergroup_id", Json::makeInt(supergroupId));
+    r.set("username", Json::makeStr(username));
+    return td_.send(r);
+}
+
+int64_t UsernameManager::checkBotUsername(const std::string &username,
+                                          bool isSecondary) {
+    Json r = req("checkBotUsername");
+    r.set("username", Json::makeStr(username));
+    r.set("is_secondary", Json::makeBool(isSecondary));
+    return td_.send(r);
+}
+
+const std::vector<std::string> &supportedTranslateLanguages() {
+    // Curated subset of the td_api.tl:13680-13681 list (the full list
+    // is ~100 codes); the box offers these in its language picker.
+    static const std::vector<std::string> kLangs = {
+        "en", "fa", "ar", "de", "es", "fr", "it", "pt", "ru", "uk",
+        "tr", "nl", "sv", "pl", "ja", "ko", "zh-CN", "zh-TW", "hi",
+        "id", "ms", "th", "vi", "he", "ur", "ps", "ku", "az", "ka",
+        "hy", "cs", "da", "fi", "el", "hu", "ro", "sr", "bg", "hr",
+    };
+    return kLangs;
+}
+
+std::string translateLanguageName(const std::string &code) {
+    static const std::pair<const char *, const char *> kNames[] = {
+        {"en", "English"}, {"fa", "Persian"}, {"ar", "Arabic"},
+        {"de", "German"}, {"es", "Spanish"}, {"fr", "French"},
+        {"it", "Italian"}, {"pt", "Portuguese"}, {"ru", "Russian"},
+        {"uk", "Ukrainian"}, {"tr", "Turkish"}, {"nl", "Dutch"},
+        {"sv", "Swedish"}, {"pl", "Polish"}, {"ja", "Japanese"},
+        {"ko", "Korean"}, {"zh-CN", "Chinese (Simplified)"},
+        {"zh-TW", "Chinese (Traditional)"}, {"hi", "Hindi"},
+        {"id", "Indonesian"}, {"ms", "Malay"}, {"th", "Thai"},
+        {"vi", "Vietnamese"}, {"he", "Hebrew"}, {"ur", "Urdu"},
+        {"ps", "Pashto"}, {"ku", "Kurdish"}, {"az", "Azerbaijani"},
+        {"ka", "Georgian"}, {"hy", "Armenian"}, {"cs", "Czech"},
+        {"da", "Danish"}, {"fi", "Finnish"}, {"el", "Greek"},
+        {"hu", "Hungarian"}, {"ro", "Romanian"}, {"sr", "Serbian"},
+        {"bg", "Bulgarian"}, {"hr", "Croatian"},
+    };
+    for (const auto &p : kNames)
+        if (code == p.first) return p.second;
+    return "";
+}
+
+bool isValidTranslateTone(const std::string &tone) {
+    return tone.empty() || tone == "formal" || tone == "neutral" ||
+           tone == "casual";
+}
+
+std::string parseTranslatedText(const Json &result) {
+    if (!result.isObject() || result.tdType() != "formattedText")
+        return "";
+    const Json *t = result.find("text");
+    return t ? t->asString() : std::string();
+}
+
+int64_t TranslateManager::translateMessageText(
+    int64_t chatId, int64_t messageId, const std::string &toLanguageCode,
+    const std::string &tone) {
+    Json r = req("translateMessageText");
+    r.set("chat_id", Json::makeInt(chatId));
+    r.set("message_id", Json::makeInt(messageId));
+    r.set("to_language_code", Json::makeStr(toLanguageCode));
+    r.set("tone", Json::makeStr(tone));
+    return td_.send(r);
+}
+
+int64_t TranslateManager::translateText(const Json &text,
+                                        const std::string &toLanguageCode,
+                                        const std::string &tone) {
+    Json r = req("translateText");
+    r.set("text", text);
+    r.set("to_language_code", Json::makeStr(toLanguageCode));
+    r.set("tone", Json::makeStr(tone));
+    return td_.send(r);
+}
+
+LoginUrlInfo parseLoginUrlInfo(const Json &info) {
+    LoginUrlInfo out;
+    if (!info.isObject()) return out;
+    std::string t = info.tdType();
+    if (t == "loginUrlInfoOpen") {
+        out.kind = LoginUrlInfoKind::Open;
+        if (const Json *v = info.find("url")) out.url = v->asString();
+        if (const Json *v = info.find("skip_confirmation"))
+            out.skipConfirmation = v->asBool();
+    } else if (t == "loginUrlInfoRequestConfirmation") {
+        out.kind = LoginUrlInfoKind::RequestConfirmation;
+        if (const Json *v = info.find("url")) out.url = v->asString();
+        if (const Json *v = info.find("domain"))
+            out.domain = v->asString();
+        if (const Json *v = info.find("bot_user_id"))
+            out.botUserId = v->asInt();
+        if (const Json *v = info.find("request_write_access"))
+            out.requestWriteAccess = v->asBool();
+    }
+    return out;
+}
+
+int64_t UrlAuthManager::getLoginUrlInfo(int64_t chatId, int64_t messageId,
+                                        int64_t buttonId) {
+    Json r = req("getLoginUrlInfo");
+    r.set("chat_id", Json::makeInt(chatId));
+    r.set("message_id", Json::makeInt(messageId));
+    r.set("button_id", Json::makeInt(buttonId));
+    return td_.send(r);
+}
+
+int64_t UrlAuthManager::getLoginUrl(int64_t chatId, int64_t messageId,
+                                    int64_t buttonId, bool allowWriteAccess) {
+    Json r = req("getLoginUrl");
+    r.set("chat_id", Json::makeInt(chatId));
+    r.set("message_id", Json::makeInt(messageId));
+    r.set("button_id", Json::makeInt(buttonId));
+    r.set("allow_write_access", Json::makeBool(allowWriteAccess));
+    return td_.send(r);
+}
+
+int64_t UrlAuthManager::getExternalLinkInfo(const std::string &link) {
+    Json r = req("getExternalLinkInfo");
+    r.set("link", Json::makeStr(link));
+    return td_.send(r);
+}
+
+int64_t UrlAuthManager::sharePhoneNumber(int64_t userId) {
+    Json r = req("sharePhoneNumber");
+    r.set("user_id", Json::makeInt(userId));
     return td_.send(r);
 }
 

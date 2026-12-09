@@ -109,6 +109,7 @@ enum class EventType {
                          // topic arrived (updateSavedMessagesTopic)
     SecretChatUpdated,  // updateSecretChat landed (chatId = chat id,
                         // messageId = secret_chat_id)
+    SavedAnimationsUpdated,  // getSavedAnimations landed (boxes-A)
 };
 
 struct Event {
@@ -180,6 +181,10 @@ struct Message {
     // and paid reactions have no renderable glyph in this tranche.
     std::string forwardedFrom;
     bool edited = false;
+    // Pinned in this chat (td_api.tl:7232 `message.is_pinned`; the
+    // per-message state updateMessageIsPinned :11705 flips it live).
+    // Boxes-A: the message menu shows "Unpin" when this is true.
+    bool isPinned = false;
     struct Reaction {
         std::string emoji;
         int count = 0;
@@ -327,6 +332,19 @@ struct ChatFolder {
 };
 
 struct StickerSet {
+    // One sticker inside a set (td_api.tl:636 `sticker`: id is the
+    // TDLib file id used to send it; `sticker.file.id` is the same id
+    // — the top-level `id` is the canonical one). Boxes-A: Session
+    // used to carry only a count, so the picker could only hand the
+    // caller the set; the cells carry the ids now.
+    struct Cell {
+        int64_t fileId = 0;  // sticker.id (== sticker.file.id)
+        std::string emoji;   // sticker.emoji ("" when unset)
+        int width = 0, height = 0;
+        std::string format;  // "stickerFormatWebp" | "…Tgs" | "…Webm"
+        bool isAnimated = false;  // format Tgs
+        bool isVideo = false;     // format Webm
+    };
     int64_t id = 0;
     std::string title;
     std::string name;
@@ -335,6 +353,22 @@ struct StickerSet {
     bool isArchived = false;
     bool isOfficial = false;
     int count = 0;
+    std::vector<Cell> stickers;  // per-sticker ids (may be empty when
+                                 // only the header arrived, e.g. from
+                                 // getInstalledStickerSets)
+};
+
+// One saved animation (GIF) from getSavedAnimations (td_api.tl:16583
+// -> `animations` :8372, each `animation` :585). Boxes-A: the GIF tab
+// shows these above the inline-bot results when the picker search is
+// empty. fileId is animation.animation.id (the file id to re-send).
+struct SavedAnimation {
+    int32_t fileId = 0;
+    std::string fileName;
+    std::string mimeType;  // "image/gif" | "video/mp4"
+    int width = 0, height = 0;
+    int duration = 0;  // seconds
+    int32_t thumbFileId = 0;
 };
 
 // One story in a chat's active-stories list (data.md §4.9: stories carry
@@ -639,6 +673,12 @@ public:
     void applyDeleteMessages(int64_t chatId, const std::vector<int64_t> &ids);
     void applyMessageEdited(int64_t chatId, int64_t messageId,
                             const Json &content);
+    // updateMessageIsPinned (td_api.tl:11705): flip one message's
+    // isPinned in the window and publish MessageUpdated. Returns
+    // false when the message is not in the window (the pinned bar is
+    // owned by HistoryState, not here — the caller clears it).
+    bool applyMessageIsPinned(int64_t chatId, int64_t messageId,
+                              bool isPinned);
     // Full history page (getChatHistory response): replaces the window.
     void applyHistoryPage(int64_t chatId, const Json &messages);
     // Append a message to a chat's window directly (mock seeding and
@@ -664,6 +704,12 @@ public:
     const StickerSet *stickerSet(int64_t id) const;
     const std::map<int64_t, StickerSet> &stickerSetsAll() const {
         return stickerSets_;
+    }
+    // getSavedAnimations response (TDLib `animations`): replaces the
+    // saved-GIF list and publishes SavedAnimationsUpdated.
+    void setSavedAnimations(const Json &animationsObj);
+    const std::vector<SavedAnimation> &savedAnimations() const {
+        return savedAnimations_;
     }
     void applyActiveStories(int64_t chatId, const Json &activeStories);
     // Apply a full `story` object (getStory response): fills the
@@ -772,6 +818,7 @@ private:
     std::map<int64_t, std::map<DraftKey, Draft>> drafts_;
     std::map<int32_t, ChatFolder> folders_;
     std::map<int64_t, StickerSet> stickerSets_;
+    std::vector<SavedAnimation> savedAnimations_;  // getSavedAnimations
     std::map<int64_t, std::map<int32_t, Story>> stories_;
     StealthMode stealth_;
     std::map<int64_t, BotInfo> bots_;

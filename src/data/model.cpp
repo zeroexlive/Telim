@@ -777,6 +777,8 @@ Message Session::messageFromTl(const Json &m) {
         }
     }
     out.edited = fieldInt(m, "edit_date") != 0;
+    // Pinned flag (td_api.tl:7232 `message.is_pinned`; boxes-A).
+    out.isPinned = fieldBool(m, "is_pinned");
     // Reactions (td_api.tl:3762 messageReaction, 3777
     // messageInteractionInfo): emoji type only — custom-emoji and paid
     // reactions have no renderable glyph in this tranche.
@@ -1055,6 +1057,24 @@ void Session::applyMessageEdited(int64_t chatId, int64_t messageId,
             Event{EventType::MessageUpdated, chatId, messageId, 0, ""});
 }
 
+// Boxes-A: updateMessageIsPinned (td_api.tl:11705). Flips the flag on
+// the window copy; the pinned bar lives in HistoryState and is cleared
+// by the caller (main.cpp) when the unpinned id matches the bar.
+bool Session::applyMessageIsPinned(int64_t chatId, int64_t messageId,
+                                   bool isPinned) {
+    Chat *c = findChat(chatId);
+    if (!c) return false;
+    for (Message &m : c->messages) {
+        if (m.id != messageId) continue;
+        if (m.isPinned == isPinned) return true;
+        m.isPinned = isPinned;
+        bus_.publish(Event{EventType::MessageUpdated, chatId, messageId,
+                           0, ""});
+        return true;
+    }
+    return false;
+}
+
 void Session::applyHistoryPage(int64_t chatId, const Json &messages) {
     Chat *c = findChat(chatId);
     if (!c || !messages.isArray()) return;
@@ -1181,8 +1201,65 @@ void Session::setStickerSet(const Json &setObj) {
     s.isOfficial = fieldBool(setObj, "is_official");
     const Json *stickers = setObj.find("stickers");
     s.count = (stickers && stickers->isArray()) ? (int)stickers->arr.size() : 0;
+    // Boxes-A: per-sticker cells (td_api.tl:636 `sticker`). Each entry
+    // carries its own file id (sticker.id == sticker.file.id), emoji,
+    // dimensions and format — the picker hands the caller the sticker,
+    // not just the set. A set header arriving without its stickers
+    // (e.g. from getInstalledStickerSets) keeps an empty list; the
+    // picker then falls back to the set-level row.
+    if (stickers && stickers->isArray()) {
+        for (const Json &st : stickers->arr) {
+            if (!st.isObject() || st.tdType() != "sticker") continue;
+            StickerSet::Cell cell;
+            cell.fileId = fieldInt(st, "id");
+            // The nested file object carries the same id; prefer the
+            // top-level one (it is the sticker's file id per td_api.tl).
+            cell.emoji = fieldStr(st, "emoji");
+            cell.width = (int)fieldInt(st, "width");
+            cell.height = (int)fieldInt(st, "height");
+            const Json *fmt = st.find("format");
+            cell.format = fmt ? fmt->tdType() : "";
+            cell.isAnimated = cell.format == "stickerFormatTgs";
+            cell.isVideo = cell.format == "stickerFormatWebm";
+            if (cell.fileId != 0) s.stickers.push_back(cell);
+        }
+    }
     stickerSets_[s.id] = s;
     bus_.publish(Event{EventType::StickerSetUpdated, 0, s.id, 0, ""});
+}
+
+// Boxes-A: getSavedAnimations response (TDLib `animations`, td_api.tl
+// :8372). Each `animation` (:585) contributes its file id
+// (animation.animation.id), name, mime type, dimensions and duration;
+// the thumbnail file id comes from animation.thumbnail.photo.id when
+// present (thumbnail.photo is a `file` object).
+void Session::setSavedAnimations(const Json &animationsObj) {
+    savedAnimations_.clear();
+    const Json *arr = animationsObj.find("animations");
+    if (arr && arr->isArray()) {
+        for (const Json &a : arr->arr) {
+            if (!a.isObject() || a.tdType() != "animation") continue;
+            SavedAnimation sa;
+            const Json *file = a.find("animation");
+            if (file && file->isObject())
+                sa.fileId = (int32_t)fieldInt(*file, "id");
+            if (sa.fileId == 0) continue;
+            sa.fileName = fieldStr(a, "file_name");
+            sa.mimeType = fieldStr(a, "mime_type");
+            sa.width = (int)fieldInt(a, "width");
+            sa.height = (int)fieldInt(a, "height");
+            sa.duration = (int)fieldInt(a, "duration");
+            const Json *thumb = a.find("thumbnail");
+            if (thumb && thumb->isObject()) {
+                const Json *photo = thumb->find("photo");
+                if (photo && photo->isObject())
+                    sa.thumbFileId = (int32_t)fieldInt(*photo, "id");
+            }
+            savedAnimations_.push_back(sa);
+        }
+    }
+    bus_.publish(
+        Event{EventType::SavedAnimationsUpdated, 0, 0, 0, ""});
 }
 
 const StickerSet *Session::stickerSet(int64_t id) const {
@@ -1426,6 +1503,7 @@ void Session::clear() {
     drafts_.clear();
     folders_.clear();
     stickerSets_.clear();
+    savedAnimations_.clear();
     stories_.clear();
     bots_.clear();
     options_.clear();

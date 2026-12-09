@@ -137,10 +137,18 @@ public:
     api::StoriesManager &stories() { return *stories_; }
     api::BotsManager &bots() { return *bots_; }
     api::ReactionsManager &reactions() { return *reactions_; }
+    // Boxes C: star gifts + chat-ownership transfer.
+    api::GiftsManager &gifts() { return *gifts_; }
+    api::OwnershipManager &ownership() { return *ownership_; }
     api::FilesManager &files() { return *files_; }
     // Profiles + settings tranche (info/ + settings/).
     api::InfoManager &info() { return *info_; }
     api::SettingsManager &settings() { return *settings_; }
+    // Boxes B tranche (ringtones, username, translate, URL auth).
+    api::RingtonesManager &ringtones() { return *ringtones_; }
+    api::UsernameManager &usernames() { return *usernames_; }
+    api::TranslateManager &translate() { return *translate_; }
+    api::UrlAuthManager &urlAuth() { return *urlAuth_; }
 
     data::Session &session() { return session_; }
     TdClient &client() { return td_; }
@@ -170,6 +178,12 @@ public:
     // (td_api.tl:15225); there is no separate mute call. All other
     // settings stay at their defaults.
     int64_t setChatMute(int64_t chatId, int64_t muteForSeconds);
+
+    // Set a chat's notification sound (-1 = default, 0 = no sound,
+    // else a saved sound id). Uses setChatNotificationSettings
+    // (td_api.tl:15225) with the sound-only object built by
+    // boxesb::buildChatSoundSettings. Boxes B tranche.
+    int64_t setChatNotificationSound(int64_t chatId, int64_t soundId);
 
     // --- peers ----------------------------------------------------------
     int64_t requestFullInfo(int64_t chatId);  // getChat (+ full info)
@@ -282,6 +296,19 @@ public:
     int64_t getChatMessageCalendar(int64_t chatId,
                                    const std::string &filterType,
                                    int64_t fromMessageId);
+    // Report a chat (boxes-A): reportChat (td_api.tl:17706) returns a
+    // ReportChatResult — Ok / OptionRequired / TextRequired /
+    // MessagesRequired — which the caller parses; there is NO
+    // getChatReportOptions. `optionId` is the option's bytes id (the
+    // base64 string TDLib returns), "" for the initial request.
+    // `messageIds` is empty except when the server asked for messages.
+    int64_t reportChat(int64_t chatId, const std::string &optionId,
+                       const std::vector<int64_t> &messageIds,
+                       const std::string &text);
+    // Saved GIFs (boxes-A): getSavedAnimations (td_api.tl:16583). The
+    // `animations` response is routed in handleUpdates into
+    // Session::setSavedAnimations.
+    int64_t requestSavedAnimations();
     int64_t getSavedMessagesTopicHistory(int64_t topicId,
                                          int64_t fromMessageId, int limit);
     int64_t getForumTopic(int64_t chatId, int32_t forumTopicId);
@@ -326,6 +353,14 @@ public:
                            bool disableNotification, bool onlyForSelf);
     int64_t unpinChatMessage(int64_t chatId, int64_t messageId);
     int64_t unpinAllChatMessages(int64_t chatId);
+    // Send one sticker / saved animation by TDLib file id (boxes-A):
+    // sendMessage with inputMessageSticker (td_api.tl:7097, sticker is
+    // inputSticker :6816 wrapping inputFileId :352) / inputMessageAnimation
+    // (:7068, animation is inputAnimation :6786). Local echo first,
+    // like sendText; the echo text is the sticker emoji / "GIF".
+    int64_t sendSticker(int64_t chatId, int32_t fileId,
+                        const std::string &emoji);
+    int64_t sendAnimation(int64_t chatId, int32_t fileId);
     // NAME TRAP: tdesktop's messages_SetTyping is TDLib sendChatAction.
     int64_t sendChatAction(int64_t chatId, const std::string &actionType,
                            int32_t progress = 0);
@@ -378,9 +413,16 @@ private:
     std::unique_ptr<api::StoriesManager> stories_;
     std::unique_ptr<api::BotsManager> bots_;
     std::unique_ptr<api::ReactionsManager> reactions_;
+    std::unique_ptr<api::GiftsManager> gifts_;
+    std::unique_ptr<api::OwnershipManager> ownership_;
     std::unique_ptr<api::FilesManager> files_;
     std::unique_ptr<api::InfoManager> info_;
     std::unique_ptr<api::SettingsManager> settings_;
+    // Boxes B tranche.
+    std::unique_ptr<api::RingtonesManager> ringtones_;
+    std::unique_ptr<api::UsernameManager> usernames_;
+    std::unique_ptr<api::TranslateManager> translate_;
+    std::unique_ptr<api::UrlAuthManager> urlAuth_;
 
     // @extra -> tag: "chats" | "chat" | "history:<id>" |
     // "album:<albumId>" | "send:<sendingId>" | "folder:<id>" | ...

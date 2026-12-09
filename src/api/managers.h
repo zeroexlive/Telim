@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../json.h"
@@ -97,6 +98,21 @@ public:
     int64_t addFavoriteSticker(const Json &sticker);
     int64_t removeFavoriteSticker(const Json &sticker);
     int64_t addRecentSticker(bool isAttached, const Json &sticker);
+    // Boxes C (sticker-creator cluster): upload + cover + reorder +
+    // remove + emoji mapping. All VERIFIED against td_api.tl 1.8.71:
+    // uploadStickerFile :18161, setStickerSetThumbnail :18199,
+    // setStickerPositionInSet :18215, removeStickerFromSet :18218,
+    // setStickerEmojis :18223. `sticker` is an InputFile object
+    // (inputFileLocal / inputFileId); `format` is the @type string,
+    // e.g. "stickerFormatWebp".
+    int64_t uploadStickerFile(int64_t userId, const std::string &format,
+                              const Json &sticker);
+    int64_t setStickerSetThumbnail(int64_t userId, const std::string &name,
+                                   const Json &thumbnail,
+                                   const std::string &format);
+    int64_t setStickerPositionInSet(const Json &sticker, int32_t position);
+    int64_t removeStickerFromSet(const Json &sticker);
+    int64_t setStickerEmojis(const Json &sticker, const std::string &emojis);
 
 private:
     telim::TdClient &td_;
@@ -271,6 +287,16 @@ public:
     int64_t setStoryReaction(int64_t chatId, int32_t storyId,
                              const Json &reactionType,
                              bool updateRecentReactions = true);
+    // Boxes C: story privacy + close friends + albums. VERIFIED:
+    // setStoryPrivacySettings :15504 (story_id ONLY, no chat id),
+    // setCloseFriends :16340, getCloseFriends :16343,
+    // createStoryAlbum :15629 (name 1-12 chars). privacySettings is a
+    // StoryPrivacySettings object.
+    int64_t setStoryPrivacySettings(int32_t storyId, const Json &privacySettings);
+    int64_t setCloseFriends(const std::vector<int64_t> &userIds);
+    int64_t getCloseFriends();
+    int64_t createStoryAlbum(int64_t chatId, const std::string &name,
+                             const std::vector<int32_t> &storyIds);
 
 private:
     telim::TdClient &td_;
@@ -361,6 +387,61 @@ public:
     int64_t viewMessages(int64_t chatId,
                          const std::vector<int64_t> &messageIds,
                          const Json &source, bool forceRead);
+    // Boxes C (reactions-settings box): the favourite/quick reaction
+    // (setDefaultReactionType :14498) and the per-message available
+    // reactions (getMessageAvailableReactions :14430). There is NO
+    // getAvailableReactions function and NO
+    // getReactionNotificationSettings function in td_api.tl 1.8.71 —
+    // the notify settings are write-only (setReactionNotificationSettings
+    // in SettingsManager) and current values arrive via
+    // updateReactionNotificationSettings.
+    int64_t setDefaultReactionType(const std::string &emoji);
+    int64_t getMessageAvailableReactions(int64_t chatId, int64_t messageId,
+                                         int32_t rowSize);
+
+private:
+    telim::TdClient &td_;
+};
+
+// tdesktop boxes/ star-gift cluster (storefront + transfer) — Boxes C.
+// VERIFIED against td_api.tl 1.8.71: getAvailableGifts :17188,
+// canSendGift :17194, sendGift :17201, transferGift :17288 (owned-gift
+// transfer, NOT the send path), getGiftCollections :17463.
+// Auctions / crafting / on-chain flows are intentionally NOT here:
+// the TON signing engine is custom P3 work (see src/wallet/).
+class GiftsManager {
+public:
+    explicit GiftsManager(telim::TdClient &td) : td_(td) {}
+
+    int64_t getAvailableGifts();
+    int64_t canSendGift(int64_t giftId);
+    // ownerId is a user id (messageSenderUser) or channel chat id
+    // (messageSenderChat — pass via ownerIsChat). text is plain text,
+    // wrapped into formattedText inside the manager.
+    int64_t sendGift(int64_t giftId, int64_t ownerId, bool ownerIsChat,
+                     const std::string &text, bool isPrivate,
+                     bool payForUpgrade);
+    // receivedGiftId is the string id of an owned upgraded gift.
+    int64_t transferGift(const std::string &receivedGiftId, int64_t newOwnerId,
+                         int64_t starCount);
+    int64_t getGiftCollections(const Json &ownerId);
+
+private:
+    telim::TdClient &td_;
+};
+
+// tdesktop boxes/select_future_owner_box.cpp — Boxes C. VERIFIED:
+// canTransferOwnership :15355, transferChatOwnership :15362
+// (chat_id/user_id/password — the 2FA password is required when the
+// session demands it), getChatOwnerAfterLeaving :15367.
+class OwnershipManager {
+public:
+    explicit OwnershipManager(telim::TdClient &td) : td_(td) {}
+
+    int64_t canTransferOwnership();
+    int64_t transferChatOwnership(int64_t chatId, int64_t userId,
+                                  const std::string &password);
+    int64_t getChatOwnerAfterLeaving(int64_t chatId);
 
 private:
     telim::TdClient &td_;
@@ -450,9 +531,11 @@ private:
 // notifications, TTL, archive settings, business, premium state.
 // TODO(P3) — no TDLib function in 1.8.71, so NOT implemented here:
 // top peers (no toggleTopPeers/getTopPeers), news interests (no
-// news* function), ringtones (no ringtone management API),
-// renameLoginPasskey (absent; use remove + re-add), contact-signup
-// silent (no function/option found). The settings screens show those
+// news* function), renameLoginPasskey (absent; use remove + re-add),
+// contact-signup silent (no function/option found). Ringtones were
+// listed here until the Boxes B tranche verified them: they DO exist
+// (getSavedNotificationSounds etc., td_api.tl:15393-15404) — see
+// RingtonesManager below. The settings screens show the remaining
 // rows disabled with an honest note instead of faking them.
 class SettingsManager {
 public:
@@ -487,6 +570,19 @@ public:
     int64_t getAccountTtl();
     // ttl is an AccountTtl object ({"@type": "accountTtl", "days": N}).
     int64_t setAccountTtl(const Json &ttl);
+    // Sessions half of the self-destruction box
+    // (boxes-part-r-z.md §5): setInactiveSessionTtl
+    // (td_api.tl:16999); the current value arrives inside the
+    // Sessions object (inactive_session_ttl_days, :10304).
+    int64_t setInactiveSessionTtl(int32_t days);
+    // Delete the account now (self_destruction_box AddDeleteAccount):
+    // deleteAccount (td_api.tl:17687). The caller passes the cloud
+    // password ("" when none is set); the box gates on it first.
+    int64_t deleteAccount(const std::string &reason,
+                          const std::string &password);
+    // Confirm an unconfirmed session (td_api.tl:16985; the Sessions
+    // screen offers it for sessions with is_unconfirmed=true).
+    int64_t confirmSession(int64_t sessionId);
     // scope is a NotificationSettingsScope object; notificationSettings
     // is a ScopeNotificationSettings object.
     int64_t getScopeNotificationSettings(const Json &scope);
@@ -559,5 +655,171 @@ private:
 // getNewsFeedStories / searchNewsFeed / readNewsFeed / hideNewsFeedStory
 // or any feed_* function at all — the News feed has no TDLib coverage
 // and must be implemented over custom MTProto in P3. No NewsManager.
+
+// ------------------------------------------------------- boxes B tranche
+// Ringtones, account/self-destruction TTL, username, translate, URL
+// auth — boxes-part-r-z.md §3/§5/§15/§17/§18. Every function below
+// was grep-verified in td_api.tl v1.8.71 before use (see the line
+// numbers on each method). Two review claims turned out wrong:
+//   * The review + settings.md said ringtones have "no TDLib
+//     management API" — wrong: getSavedNotificationSounds /
+//     addSavedNotificationSound / removeSavedNotificationSound /
+//     getSavedNotificationSound all exist (td_api.tl:15393-15404).
+//   * The self-destruction box's sessions half was "unverified" —
+//     setInactiveSessionTtl exists (td_api.tl:16999) and the
+//     Sessions object carries inactive_session_ttl_days (:10304).
+
+// One saved notification sound (td_api.tl:10004 notificationSound).
+struct NotificationSoundInfo {
+    int64_t id = 0;
+    int32_t duration = 0;  // seconds
+    int32_t date = 0;      // unix time the sound was added
+    std::string title;     // file name, if any
+    std::string data;      // opaque sound data (unused by Telim)
+};
+// Pure: parse one notificationSound object ({} when not one).
+NotificationSoundInfo parseNotificationSound(const Json &sound);
+// Pure: parse a notificationSounds object into its list (empty when
+// not one).
+std::vector<NotificationSoundInfo> parseNotificationSounds(
+    const Json &sounds);
+// Pure: the display name tdesktop's ExtractRingtoneName computes:
+// the file name without extension, else "Audio" / "Voice message" +
+// the date. `isVoice` distinguishes the fallback label.
+std::string ringtoneDisplayName(const NotificationSoundInfo &sound,
+                                bool isVoice = false);
+
+// Pure: a ScopeNotificationSettings object (td_api.tl:2972) carrying
+// only the sound choice (other fields at their defaults). Sound id:
+// -1 = app default, 0 = no sound, else a saved sound id.
+Json buildScopeSoundSettings(int64_t soundId);
+// Pure: a ChatNotificationSettings object (td_api.tl:2960) carrying
+// only the sound choice (other fields at their defaults).
+Json buildChatSoundSettings(int64_t soundId);
+
+// tdesktop boxes/ringtones_box.* — cloud ringtones.
+class RingtonesManager {
+public:
+    explicit RingtonesManager(telim::TdClient &td) : td_(td) {}
+
+    int64_t getSavedNotificationSounds();
+    int64_t getSavedNotificationSound(int64_t soundId);
+    // sound is an InputFile object (td_api.tl:361), e.g. inputFileLocal.
+    int64_t addSavedNotificationSound(const Json &sound);
+    int64_t removeSavedNotificationSound(int64_t soundId);
+
+private:
+    telim::TdClient &td_;
+};
+
+// Local username validation, mirroring the username box's own checks
+// (boxes-part-r-z.md §18: bad symbols -> lng_username_bad_symbols;
+// too short -> lng_username_too_short). Telegram's rules as the box
+// enforces them: 5..32 chars, letters/digits/underscore only, must
+// start with a letter. This is the client-side pre-check only — the
+// server verdict comes from checkChatUsername.
+enum class UsernameLocalCheck { Ok = 0, TooShort, TooLong, BadSymbols };
+UsernameLocalCheck validateUsernameLocal(const std::string &username);
+// Result of checkChatUsername / checkBotUsername
+// (td_api.tl:9710-9728 CheckChatUsernameResult).
+enum class UsernameCheckResult {
+    Ok = 0,
+    Invalid,
+    Occupied,
+    Purchasable,  // buyable on Fragment (web flow, not in-app)
+    PublicChatsTooMany,
+    PublicGroupsUnavailable,
+    Unknown
+};
+// Pure: map a CheckChatUsernameResult object's @type to the enum.
+UsernameCheckResult parseUsernameCheckResult(const Json &result);
+
+// tdesktop boxes/username_box.* — username check + set.
+class UsernameManager {
+public:
+    explicit UsernameManager(telim::TdClient &td) : td_(td) {}
+
+    // Own username (user) — checkChatUsername needs a chat id; for
+    // the current user the chat id is the user id.
+    int64_t checkChatUsername(int64_t chatId, const std::string &username);
+    // Set the current user's username (td_api.tl:16651).
+    int64_t setUsername(const std::string &username);
+    // Set a supergroup/channel username (td_api.tl:17015).
+    int64_t setSupergroupUsername(int64_t supergroupId,
+                                  const std::string &username);
+    // Bot usernames (td_api.tl:16869).
+    int64_t checkBotUsername(const std::string &username,
+                             bool isSecondary);
+
+private:
+    telim::TdClient &td_;
+};
+
+// tdesktop boxes/translate_box.* — message translation.
+// translateMessageText (td_api.tl:13699) is the message variant the
+// Completion tranche resolved from history §5's UNVERIFIED item;
+// translateText (:13685) is the plain-text variant; tone must be
+// "", "formal", "neutral" or "casual" (td_api.tl:13684 comment).
+// Pure helpers: the supported language codes are the list in the
+// td_api.tl translateText comment (:13680-13681) — a curated subset
+// of the most common codes is listed here, with "en" first.
+const std::vector<std::string> &supportedTranslateLanguages();
+// Human name for a translate language code ("" when unknown).
+std::string translateLanguageName(const std::string &code);
+// True when tone is one of "", "formal", "neutral", "casual".
+bool isValidTranslateTone(const std::string &tone);
+// Pure: plain text of a formattedText result ("" when not one).
+std::string parseTranslatedText(const Json &result);
+
+class TranslateManager {
+public:
+    explicit TranslateManager(telim::TdClient &td) : td_(td) {}
+
+    int64_t translateMessageText(int64_t chatId, int64_t messageId,
+                                 const std::string &toLanguageCode,
+                                 const std::string &tone = "neutral");
+    // text is a formattedText object.
+    int64_t translateText(const Json &text,
+                          const std::string &toLanguageCode,
+                          const std::string &tone = "neutral");
+
+private:
+    telim::TdClient &td_;
+};
+
+// URL-auth info from getLoginUrlInfo (td_api.tl:4648-4658).
+enum class LoginUrlInfoKind { Open = 0, RequestConfirmation, Unknown };
+struct LoginUrlInfo {
+    LoginUrlInfoKind kind = LoginUrlInfoKind::Unknown;
+    std::string url;
+    bool skipConfirmation = false;  // Open variant only
+    std::string domain;             // RequestConfirmation variant only
+    int64_t botUserId = 0;
+    bool requestWriteAccess = false;
+};
+// Pure: parse a LoginUrlInfo object ({} / Unknown when not one).
+LoginUrlInfo parseLoginUrlInfo(const Json &info);
+
+// tdesktop boxes/url_auth_box.* — "Log in with Telegram" confirm.
+// The flow is getLoginUrlInfo -> (confirm in-app) -> getLoginUrl.
+// NOTE: tdesktop's match-codes anti-phishing step has NO TDLib
+// surface in 1.8.71 (boxes-part-r-z.md §17 U20) — Telim does not
+// fake it; the box says so instead of showing invented codes.
+class UrlAuthManager {
+public:
+    explicit UrlAuthManager(telim::TdClient &td) : td_(td) {}
+
+    int64_t getLoginUrlInfo(int64_t chatId, int64_t messageId,
+                            int64_t buttonId);
+    int64_t getLoginUrl(int64_t chatId, int64_t messageId, int64_t buttonId,
+                        bool allowWriteAccess);
+    int64_t getExternalLinkInfo(const std::string &link);
+    // Share the user's phone number with a bot/user after the
+    // phone-share confirm (td_api.tl:16386).
+    int64_t sharePhoneNumber(int64_t userId);
+
+private:
+    telim::TdClient &td_;
+};
 
 }  // namespace telim::api

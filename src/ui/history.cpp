@@ -584,6 +584,17 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
                 completion::searchCurrentMessageId(state.search);
             state.jumpToMessageId = state.highlightMessageId;
         }
+        // Boxes-A: jump to a date (history-part-view.md §5: the search
+        // bar's jump-to-date). Opens the calendar dialog; the first
+        // open issues getChatMessageCalendar for this chat. Text label,
+        // not an emoji: the CUI font renders colour emoji blank.
+        cui_button_opts cbo{};
+        cbo.size = CUI_SIZE_SM;
+        cbo.tooltip = "Jump to date";
+        if (cui_button_ex(ui, "Date", &cbo)) {
+            state.calendar.open = true;
+            state.calendar.chatId = chatId;
+        }
         cui_button_opts xbo{};
         xbo.size = CUI_SIZE_SM;
         xbo.tooltip = "Close search";
@@ -622,6 +633,33 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
         } else if (state.search.query[0] != '\0') {
             text(ui, "No matches in this chat.", CUI_FONT_BODY, 12,
                  CUI_COLOR_TEXT_SECONDARY, true, CUI_FILL);
+        }
+    }
+
+    // Calendar jump dialog (boxes-A): drawn whenever it is open, even
+    // outside search mode (the debug trigger opens it directly). The
+    // first open issues getChatMessageCalendar; "Load earlier days"
+    // pages with the oldest loaded message id. A picked day jumps to
+    // that day's first message via the shared jump mechanism.
+    if (state.calendar.open) {
+        // Live only: in mock/offline mode there is no calendar to
+        // fetch — the dialog shows its (empty) grid honestly, and the
+        // debug trigger seeds mock days instead of calling TDLib.
+        if (state.connected && !state.calendar.loaded &&
+            state.calendar.pendingExtra == 0 &&
+            state.calendar.error.empty())
+            completion::requestCalendar(api, state.calendar, chatId, 0);
+        int64_t target = completion::drawCalendarDialog(ui, state.calendar);
+        if (state.calendar.loadMoreRequested) {
+            state.calendar.loadMoreRequested = false;
+            if (state.connected)
+                completion::requestCalendar(
+                    api, state.calendar, chatId,
+                    state.calendar.oldestLoadedMessageId);
+        }
+        if (target != 0) {
+            state.jumpToMessageId = target;
+            state.highlightMessageId = target;
         }
     }
 
@@ -882,12 +920,14 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
     }
 
     // Emoji/sticker picker panel (chat_helpers): opens above the
-    // composer. An emoji choice appends to the draft buffer; a sticker
-    // set choice is reported, not sent — per-sticker cells are not
-    // rendered yet (P2 media work), so there is nothing to send. The
-    // GIF tab reads main.cpp's GifTabState (live inline-bot results
-    // or mock rows); a GIF choice is returned for main.cpp to send
-    // via sendInlineQueryResultMessage.
+    // composer. An emoji choice appends to the draft buffer; a
+    // per-sticker cell choice (boxes-A) is returned for main.cpp to
+    // send via ApiWrap::sendSticker; a set-level choice (no
+    // per-sticker data) still toasts. The GIF tab reads main.cpp's
+    // GifTabState (live inline-bot results or mock rows) plus the
+    // Session's saved animations (boxes-A); a GIF choice is returned
+    // for main.cpp to send via sendInlineQueryResultMessage (inline)
+    // or ApiWrap::sendAnimation (saved).
     if (state.pickerOpen) {
         chathelpers::GifTabInput gifInput;
         const chathelpers::GifTabInput *gifPtr = nullptr;
@@ -905,6 +945,10 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
             gifInput.queryId =
                 entry ? entry->results.inlineQueryId : 0;
             gifInput.botUserId = state.gifTab->botUserId;
+            // Boxes-A: saved GIFs from the Session (getSavedAnimations
+            // response, or the mock seed).
+            gifInput.saved = &session.savedAnimations();
+            gifInput.savedLoading = state.gifTab->savedPendingExtra != 0;
             gifPtr = &gifInput;
         }
         chathelpers::PickerChoice choice = chathelpers::drawEmojiPicker(
@@ -915,6 +959,13 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
                 action.gifResultId = choice.gifResultId;
                 action.gifQueryId = gifInput.queryId;
                 action.gifBotUserId = gifInput.botUserId;
+            } else if (choice.isSavedGif) {
+                action.savedGifChosen = true;
+                action.savedGifFileId = choice.savedGifFileId;
+            } else if (choice.isSticker && choice.stickerFileId != 0) {
+                action.stickerChosen = true;
+                action.stickerFileId = choice.stickerFileId;
+                action.stickerEmoji = choice.stickerEmoji;
             } else if (!choice.isSticker) {
                 size_t len = std::strlen(state.draftBuf);
                 if (len + choice.emoji.size() < sizeof state.draftBuf) {

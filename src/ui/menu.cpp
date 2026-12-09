@@ -172,11 +172,29 @@ Menu messageContextMenu(const data::Message &msg, bool mine) {
                               true, true, "delete"));
     menu.items.push_back(item("React", MenuAction::kReact, CUI_ICON_HEART,
                               true, false, "reaction-heart"));
-    // Pin this message (pin_messages_box.cpp: the confirm box asks
-    // whether to notify members; unpinning needs the message's pinned
-    // state, which the model does not carry yet — deferred, not dropped).
-    menu.items.push_back(item("Pin message", MenuAction::kPinMessage,
-                              CUI_ICON_MAP_PIN, true, false, "pin"));
+    // Pin / Unpin (boxes-A): the label flips with the message's pinned
+    // state (td_api.tl:7232 `message.is_pinned`, updateMessageIsPinned
+    // :11705; pin is pinChatMessage :15299, unpin unpinChatMessage
+    // :15305). Previously the menu offered "Pin" only — the model
+    // carried no per-message pinned state, so unpinning was deferred.
+    if (msg.isPinned)
+        menu.items.push_back(item("Unpin message", MenuAction::kUnpinMessage,
+                                  CUI_ICON_MAP_PIN, true, false, "pin"));
+    else
+        menu.items.push_back(item("Pin message", MenuAction::kPinMessage,
+                                  CUI_ICON_MAP_PIN, true, false, "pin"));
+    // Report this message (boxes-A report box: multi-step reportChat
+    // flow; reasons come from the server, never a local list).
+    menu.items.push_back(item("Report", MenuAction::kReportMessage,
+                              CUI_ICON_FLAG, true, false, "flag"));
+    // Translate this message (boxes_b.cpp: the dialog shows the
+    // original above the translation; translateMessageText is the
+    // TDLib call, td_api.tl:13699). Text messages only.
+    MenuItem translate = item("Translate", MenuAction::kTranslate,
+                              CUI_ICON_GLOBE, true, false,
+                              "languages");
+    translate.enabled = !msg.text.empty();
+    menu.items.push_back(translate);
     return menu;
 }
 

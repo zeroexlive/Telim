@@ -65,6 +65,10 @@ enum class MenuAction {
     kUnmuteAction = 21,   // alias-safe unmute from the mute submenu
     kPinMessage = 22,     // pin one message (pin confirm box)
     kCloseSecretChat = 23,  // closeSecretChat (td_api.tl:17132)
+    kUnpinMessage = 24,     // unpin one message (boxes-A: shown when
+                            // the message is already pinned)
+    kReportMessage = 25,    // report one message (boxes-A report box)
+    kTranslate = 26,  // translate one message (translate box, Boxes B)
 };
 
 struct MenuItem {

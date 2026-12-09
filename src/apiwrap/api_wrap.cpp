@@ -90,9 +90,15 @@ ApiWrap::ApiWrap(TdClient &td, data::Session &session)
     stories_ = std::make_unique<api::StoriesManager>(td_);
     bots_ = std::make_unique<api::BotsManager>(td_);
     reactions_ = std::make_unique<api::ReactionsManager>(td_);
+    gifts_ = std::make_unique<api::GiftsManager>(td_);
+    ownership_ = std::make_unique<api::OwnershipManager>(td_);
     files_ = std::make_unique<api::FilesManager>(td_);
     info_ = std::make_unique<api::InfoManager>(td_);
     settings_ = std::make_unique<api::SettingsManager>(td_);
+    ringtones_ = std::make_unique<api::RingtonesManager>(td_);
+    usernames_ = std::make_unique<api::UsernameManager>(td_);
+    translate_ = std::make_unique<api::TranslateManager>(td_);
+    urlAuth_ = std::make_unique<api::UrlAuthManager>(td_);
 }
 
 bool ApiWrap::hasInflightWork() const {
@@ -266,6 +272,14 @@ int64_t ApiWrap::setChatMute(int64_t chatId, int64_t muteForSeconds) {
     settings.set("use_default_disable_mention_notifications",
                  Json::makeBool(true));
     settings.set("disable_mention_notifications", Json::makeBool(false));
+    Json req = obj("setChatNotificationSettings");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("notification_settings", std::move(settings));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::setChatNotificationSound(int64_t chatId, int64_t soundId) {
+    Json settings = api::buildChatSoundSettings(soundId);
     Json req = obj("setChatNotificationSettings");
     req.set("chat_id", Json::makeInt(chatId));
     req.set("notification_settings", std::move(settings));
@@ -560,6 +574,29 @@ int64_t ApiWrap::getChatMessageCalendar(int64_t chatId,
     req.set("filter", obj(filterType.c_str()));
     req.set("from_message_id", Json::makeInt(fromMessageId));
     return td_.send(req);
+}
+
+// Boxes-A: reportChat (td_api.tl:17706). The ReportChatResult comes
+// back on this request's @extra; the caller (completion::ReportBoxState
+// via main.cpp's applyUpdates) parses it — ApiWrap does not interpret
+// the result here, it only sends.
+int64_t ApiWrap::reportChat(int64_t chatId, const std::string &optionId,
+                            const std::vector<int64_t> &messageIds,
+                            const std::string &text) {
+    Json req = obj("reportChat");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("option_id", Json::makeStr(optionId));
+    Json ids = Json::makeArr();
+    for (int64_t id : messageIds) ids.arr.push_back(Json::makeInt(id));
+    req.set("message_ids", std::move(ids));
+    req.set("text", Json::makeStr(text));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::requestSavedAnimations() {
+    int64_t extra = td_.send(obj("getSavedAnimations"));
+    pending_[extra] = "savedAnimations";
+    return extra;
 }
 
 int64_t ApiWrap::getSavedMessagesTopicHistory(int64_t topicId,
@@ -872,6 +909,63 @@ int64_t ApiWrap::unpinAllChatMessages(int64_t chatId) {
     Json req = obj("unpinAllChatMessages");
     req.set("chat_id", Json::makeInt(chatId));
     return td_.send(req);
+}
+
+// Boxes-A: send one sticker / saved animation by file id. The local
+// echo is a text row ("<emoji>" / "GIF") — the message content type
+// is sticker/animation only once the server echo lands via
+// updateMessageSendSucceeded, same as sendFile's echo behaviour.
+int64_t ApiWrap::sendSticker(int64_t chatId, int32_t fileId,
+                             const std::string &emoji) {
+    data::Session::LocalEcho echo = session_.insertLocalMessage(
+        chatId, emoji.empty() ? "[Sticker]" : emoji, "Text");
+    if (echo.tempId == 0) return 0;
+    Json file = obj("inputFileId");
+    file.set("id", Json::makeInt(fileId));
+    Json sticker = obj("inputSticker");
+    sticker.set("sticker", std::move(file));
+    sticker.set("thumbnail", Json());
+    sticker.set("width", Json::makeInt(0));
+    sticker.set("height", Json::makeInt(0));
+    Json content = obj("inputMessageSticker");
+    content.set("sticker", std::move(sticker));
+    content.set("emoji", Json::makeStr(emoji));
+    Json req = obj("sendMessage");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("topic_id", messageThreadTopic());
+    req.set("reply_to", inputReplyTo(0));
+    req.set("options", sendOptions(SendOptions(), echo.sendingId));
+    req.set("reply_markup", Json());
+    req.set("input_message_content", std::move(content));
+    return trackSend(req, echo.sendingId);
+}
+
+int64_t ApiWrap::sendAnimation(int64_t chatId, int32_t fileId) {
+    data::Session::LocalEcho echo =
+        session_.insertLocalMessage(chatId, "GIF", "Text");
+    if (echo.tempId == 0) return 0;
+    Json file = obj("inputFileId");
+    file.set("id", Json::makeInt(fileId));
+    Json anim = obj("inputAnimation");
+    anim.set("animation", std::move(file));
+    anim.set("thumbnail", Json());
+    anim.set("added_sticker_file_ids", Json::makeArr());
+    anim.set("duration", Json::makeInt(0));
+    anim.set("width", Json::makeInt(0));
+    anim.set("height", Json::makeInt(0));
+    Json content = obj("inputMessageAnimation");
+    content.set("animation", std::move(anim));
+    content.set("caption", formattedText(""));
+    content.set("show_caption_above_media", Json::makeBool(false));
+    content.set("has_spoiler", Json::makeBool(false));
+    Json req = obj("sendMessage");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("topic_id", messageThreadTopic());
+    req.set("reply_to", inputReplyTo(0));
+    req.set("options", sendOptions(SendOptions(), echo.sendingId));
+    req.set("reply_markup", Json());
+    req.set("input_message_content", std::move(content));
+    return trackSend(req, echo.sendingId);
 }
 
 int64_t ApiWrap::sendChatAction(int64_t chatId, const std::string &actionType,
@@ -1191,6 +1285,15 @@ void ApiWrap::handleUpdates(const std::vector<Json> &updates,
         } else if (t == "updateMessageEdited") {
             session_.applyMessageEdited(fieldInt(u, "chat_id"),
                                         fieldInt(u, "message_id"), Json());
+        } else if (t == "updateMessageIsPinned") {
+            // Boxes-A: pin/unpin echo (td_api.tl:11705). Flips the
+            // window message's isPinned so the menu flips with it;
+            // the pinned bar is HistoryState-owned and is cleared by
+            // main.cpp when the unpinned id matches the bar.
+            const Json *pinned = u.find("is_pinned");
+            session_.applyMessageIsPinned(
+                fieldInt(u, "chat_id"), fieldInt(u, "message_id"),
+                pinned ? pinned->asInt(0) != 0 : false);
         } else if (t == "updateDeleteMessages") {
             const Json *ids = u.find("message_ids");
             if (ids && ids->isArray()) {
@@ -1268,6 +1371,14 @@ void ApiWrap::handleUpdates(const std::vector<Json> &updates,
             if (session_.applySentMessageResponse(u)) pendingSends_.erase(ex);
         } else if (t == "stickerSet") {
             session_.setStickerSet(u);
+        } else if (t == "animations") {
+            // Boxes-A: getSavedAnimations response (tagged
+            // "savedAnimations" in requestSavedAnimations).
+            auto it = pending_.find(ex);
+            if (it != pending_.end() && it->second == "savedAnimations") {
+                pending_.erase(it);
+                session_.setSavedAnimations(u);
+            }
         } else if (t == "chatFolder") {
             auto it = pending_.find(ex);
             if (it != pending_.end() && it->second.rfind("folder:", 0) == 0)

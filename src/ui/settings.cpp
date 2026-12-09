@@ -12,6 +12,7 @@
 
 #include "api/managers.h"
 #include "data/profile.h"
+#include "ui/boxes_b.h"
 #include "ui/wallet.h"
 
 namespace telim::settingsui {
@@ -166,6 +167,8 @@ std::vector<SettingsEntry> buildSettingsIndex() {
          "notifications", "Notifications › Sound"},
         {"notifications/types", "Notification types", "private groups channels",
          "notifications", "Notifications › Types"},
+        {"notifications/ringtones", "Notification tone", "ringtone sound",
+         "notifications-type", "Notifications › Tone"},
         {"notifications/reactions", "Reactions notifications", "emoji",
          "notifications", "Notifications › Reactions"},
         {"notifications/calls", "Accept calls", "voice calls toggle",
@@ -194,6 +197,11 @@ std::vector<SettingsEntry> buildSettingsIndex() {
          "Privacy and Security › Top peers"},
         {"privacy/self-destruct", "Delete my account if away for", "ttl",
          "privacy", "Privacy and Security › Delete my account"},
+        {"privacy/self-destruct-sessions", "Terminate old sessions after",
+         "ttl sessions inactive", "sessions",
+         "Privacy and Security › Active sessions"},
+        {"account/username", "Username", "username handle",
+         "account", "Settings › Edit profile › Username"},
         {"privacy/archive-mute", "Archive and mute new chats", "unknown",
          "privacy", "Privacy and Security › Archive and mute"},
         {"cloud/start", "Set a cloud password", "2fa recovery email",
@@ -616,8 +624,14 @@ void drawAccountInfo(cui_ctx *ui, SettingsUiState &st, Session &session,
     }
     char userBuf[128];
     std::snprintf(userBuf, sizeof(userBuf), "%s", username.c_str());
-    inputRow(ui, "account-username", userBuf, sizeof(userBuf), "Username",
-             "@username");
+    (void)userBuf;
+    // Username editing lives in the username box (Boxes B tranche:
+    // live availability check via checkChatUsername, td_api.tl:13129
+    // — the old inline field never saved anything).
+    if (navRow(ui, "Username",
+               username.empty() ? "Not set" : ("@" + username).c_str(), hl,
+               "account/username"))
+        st.usernameRequested = true;
     note(ui, "Your colour: peer colour is set via "
              "setProfileAccentColor (td_api.tl:16639).");
     const char *const colourItems[] = {"Default", "Red", "Orange", "Violet",
@@ -1001,9 +1015,13 @@ void drawNotificationsType(cui_ctx *ui, SettingsUiState &st, Session &session,
         ns.set("disable_mention_notifications", Json::makeBool(false));
         (void)api.settings().setScopeNotificationSettings(scope, ns);
     }
-    disabledRow(ui, "Notification tone",
-                "TODO(P3): ringtones have no TDLib management API in "
-                "1.8.71 (sounds are opaque int64 ids).");
+    // Notification tone opens the ringtones box (Boxes B tranche).
+    // The old disabled row claimed ringtones have no TDLib API — that
+    // was wrong: getSavedNotificationSounds etc. exist
+    // (td_api.tl:15393-15404).
+    if (navRow(ui, "Notification tone", "Choose sound", hl,
+               "notifications/ringtones"))
+        st.ringtonesRequested = true;
     note(ui, "Notification exceptions (per-chat overrides) are a P2 "
              "track: getChatNotificationSettingsExceptions is not wired "
              "into LiveInfo yet.");
@@ -1103,32 +1121,26 @@ void drawPrivacy(cui_ctx *ui, SettingsUiState &st, Session &session,
 
     cui_separator(ui);
     sectionTitle(ui, "Account");
-    if (navRow(ui, "Delete my account if away for", "", hl,
-               "privacy/self-destruct")) {
+    // Account self-destruction opens the self-destruction box
+    // (Boxes B tranche: the full 30/90/180/365/548/720-day radio
+    // list, not the old 4-option select).
+    std::string ttlDetail;
+    {
+        const Json &at = api.liveInfo().accountTtl;
+        if (at.isObject()) {
+            const Json *days = at.find("days");
+            if (days)
+                ttlDetail = telim::boxesb::selfDestructDaysLabel(
+                    (int)days->asInt());
+        }
+    }
+    if (navRow(ui, "Delete my account if away for", ttlDetail.c_str(),
+               hl, "privacy/self-destruct")) {
         if (!st.accountTtlRequested) {
             st.accountTtlRequested = true;
             if (!mock) (void)api.requestAccountTtl();
         }
-    }
-    const char *const ttlMonths[] = {"1 month", "3 months", "6 months",
-                                     "12 months"};
-    int ttlIdx = 1;
-    const Json &at = api.liveInfo().accountTtl;
-    if (at.isObject()) {
-        const Json *days = at.find("days");
-        if (days) {
-            int64_t d = days->asInt();
-            ttlIdx = d <= 31 ? 0 : d <= 92 ? 1 : d <= 183 ? 2 : 3;
-        }
-    }
-    if (cui_select_ex(ui, "privacy-account-ttl", ttlMonths, 4, &ttlIdx,
-                      nullptr) &&
-        !mock) {
-        Json ttl = Json::makeObj();
-        ttl.set("@type", Json::makeStr("accountTtl"));
-        int64_t days[] = {30, 90, 180, 365};
-        ttl.set("days", Json::makeInt(days[ttlIdx]));
-        (void)api.settings().setAccountTtl(ttl);
+        st.selfDestructRequested = 1;
     }
     if (navRow(ui, "Archive and mute new chats", "", hl,
                "privacy/archive-mute")) {
@@ -1481,8 +1493,11 @@ void drawSessions(cui_ctx *ui, SettingsUiState &st, Session &session,
                 const Json *device = sess.find("device_model");
                 const Json *platform = sess.find("platform");
                 const Json *app = sess.find("application_name");
-                const Json *ip = sess.find("ip");
+                // Session field is "ip_address" (td_api.tl:10299) —
+                // the old "ip" lookup never matched anything.
+                const Json *ip = sess.find("ip_address");
                 const Json *cur = sess.find("is_current");
+                const Json *unconfirmed = sess.find("is_unconfirmed");
                 std::string label;
                 if (app) label += app->asString() + " ";
                 if (platform) label += platform->asString() + " ";
@@ -1498,6 +1513,17 @@ void drawSessions(cui_ctx *ui, SettingsUiState &st, Session &session,
                                 id->asInt());
                     }
                 }
+                // Unconfirmed sessions can be confirmed here
+                // (confirmSession, td_api.tl:16985 — Boxes B).
+                if (id && unconfirmed && unconfirmed->asBool() &&
+                    !(cur && cur->asBool())) {
+                    if (actionRow(ui, "Confirm this session", false, hl,
+                                  "")) {
+                        if (!mock)
+                            (void)api.settings().confirmSession(
+                                id->asInt());
+                    }
+                }
             }
         }
     }
@@ -1508,6 +1534,18 @@ void drawSessions(cui_ctx *ui, SettingsUiState &st, Session &session,
                   "sessions/terminate-all")) {
         if (!mock) (void)api.settings().terminateAllOtherSessions();
     }
+    // Sessions TTL (Boxes B tranche: the self-destruction box's
+    // sessions half — setInactiveSessionTtl, td_api.tl:16999).
+    std::string sessTtlDetail;
+    if (s.isObject()) {
+        const Json *ttl = s.find("inactive_session_ttl_days");
+        if (ttl)
+            sessTtlDetail = telim::boxesb::selfDestructDaysLabel(
+                (int)ttl->asInt());
+    }
+    if (navRow(ui, "Terminate old sessions after", sessTtlDetail.c_str(),
+               hl, "sessions/ttl"))
+        st.selfDestructRequested = 2;
     (void)mock;
 }
 

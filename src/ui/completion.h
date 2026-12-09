@@ -28,8 +28,18 @@
 //   * Forward/share is forwardMessages (ApiWrap already wraps it);
 //     pin is pinChatMessage :15299; delete is deleteMessages :13884.
 //   * Report has NO getChatReportOptions: the options arrive inside the
-//     ReportChatResult of reportChat itself (:17706, :10373) — a report
-//     box is deferred (needs the multi-step result parsing in Session).
+//     ReportChatResult of reportChat itself (:17706, :10373) — the
+//     multi-step result parsing lives in this module (boxes-A):
+//     reportChatResultOk / OptionRequired / TextRequired /
+//     MessagesRequired (:10367-:10378), reportOption :4116.
+//   * Pin/unpin: pinChatMessage :15299, unpinChatMessage :15305,
+//     updateMessageIsPinned :11705, message.is_pinned (td_api.tl:7232).
+//   * Calendar jump: getChatMessageCalendar :13535 (NOT
+//     getChatHistoryCalendar — that name does not exist in td_api.tl);
+//     returns MessageCalendar :4010, each day's `message` is the FIRST
+//     message sent on the day (:4005), so jumping to a date means
+//     jumping to that day's first message id.
+//   * Saved GIFs: getSavedAnimations :16583 -> `animations` :8372.
 //
 // This module never calls ApiWrap or TDLib itself: the pure helpers
 // build values / state, the draw functions return actions, and main.cpp
@@ -42,6 +52,7 @@
 #include <cui/cui.h>
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -306,6 +317,203 @@ struct PinMessageState {
 // Draw the box. Returns 1 on confirm, -1 on cancel, 0 while open.
 int drawPinMessageBox(cui_ctx *ui, PinMessageState &state);
 
+// ---------------------------------------------------------- unpin-message box
+// Unpin-message confirm (boxes-A): the message menu offers "Unpin"
+// only when the message is pinned (menu.cpp flips the label on
+// Message::isPinned). Unpinning needs no notify option —
+// unpinChatMessage takes only chat/message ids (td_api.tl:15305).
+// State owned by main.cpp.
+struct UnpinMessageState {
+    bool open = false;
+    int64_t chatId = 0;
+    int64_t messageId = 0;
+};
+// Draw the box. Returns 1 on confirm, -1 on cancel, 0 while open.
+int drawUnpinMessageBox(cui_ctx *ui, UnpinMessageState &state);
+
+// ---------------------------------------------------------------- report box
+// Multi-step report flow (boxes-part-r-z.md §2, report_messages_box.cpp):
+// the server drives the steps — each reportChat call returns a
+// ReportChatResult (td_api.tl:10364-10378) that is either Ok, an
+// options list to choose from, a free-text details step, or a
+// request to pick the messages to report. There is no local reason
+// list: every option comes from the server. The box never invents a
+// reason, and a flow that would touch a live service ends in an
+// honest disabled/unavailable state when offline.
+enum class ReportStep {
+    Options = 0,  // server-supplied reason options (first step)
+    Text,         // free-text details (server asked for them)
+    Messages,     // pick the messages to report (server asked)
+    Done,         // server said Ok — thanks + close
+    Failed,       // error frame — show the error + close
+};
+
+// One server-supplied report option (td_api.tl:4116 reportOption):
+// `id` is bytes — in TDLib JSON it arrives as a base64 string and is
+// passed back verbatim as reportChat's option_id.
+struct ReportOption {
+    std::string id;
+    std::string text;
+};
+
+// Pure: parse one reportChat response frame into its step. An `error`
+// frame yields Kind::Error with the server's message; anything that
+// is not a ReportChatResult yields Kind::Error with "Unexpected
+// response" (never a fake success).
+struct ReportResult {
+    enum class Kind { Ok, OptionRequired, TextRequired, MessagesRequired,
+                      Error } kind = Kind::Error;
+    std::string title;  // OptionRequired: title for the option choice
+    std::vector<ReportOption> options;
+    std::string optionId;   // TextRequired: id for the next reportChat
+    bool textOptional = false;  // TextRequired: the user may skip text
+    std::string error;  // Error: server error text
+};
+ReportResult parseReportChatResult(const Json &frame);
+
+// Report-box state, owned by main.cpp. `requestSent` tracks whether
+// the current step's reportChat is in flight (pendingExtra is its
+// @extra); the caller (main.cpp) issues the request — the draw
+// function only renders and reports what the user picked.
+struct ReportBoxState {
+    bool open = false;
+    int64_t chatId = 0;
+    std::vector<int64_t> messageIds;  // messages being reported
+    ReportStep step = ReportStep::Options;
+    std::string title;  // server title for the options step ("" = use
+                        // the chosen option's text, per the note)
+    std::vector<ReportOption> options;  // current options step's list
+    std::string optionId;  // chosen option id, for the next request
+    bool textOptional = false;
+    char details[1025] = "";  // report text: 0-1024 chars (td_api.tl
+                              // reportChat docs; the note's 512 is the
+                              // tdesktop field cap, not the TDLib one)
+    bool detailsError = false;  // mandatory text missing on submit
+    std::string error;          // Failed step: server error text
+    int64_t pendingExtra = 0;   // @extra of the in-flight reportChat
+    bool requestSent = false;   // a reportChat is in flight / answered
+    // Messages step: candidate messages to pick from (id + short text),
+    // filled by the caller from the chat window, with selection flags.
+    std::vector<std::pair<int64_t, std::string>> messageChoices;
+    std::vector<bool> messageSelected;
+};
+// Issue the reportChat for the state's current step through ApiWrap
+// and record the @extra (initial call: option "", ids, text "").
+// Returns the @extra (0 when nothing was sent).
+int64_t requestReport(ApiWrap &api, ReportBoxState &state);
+// Route one TDLib frame into the report state. Consumes the
+// ReportChatResult / error frame whose @extra matches
+// pendingExtra and advances the step (options -> text -> done, or
+// messages -> done). Returns true when consumed.
+bool applyReportResponse(ReportBoxState &state, const Json &frame);
+// Pure: the message ids selected in the Messages step (empty when
+// none selected — the caller must not submit then).
+std::vector<int64_t> reportSelectedMessageIds(const ReportBoxState &state);
+
+// What the user did in the report box this frame. `submit` means the
+// caller should call requestReport() for the next step (the state
+// already holds the chosen option / text / message selection);
+// `close` means the box is done (Done/Failed acknowledged, or the
+// user cancelled). Both false while the box is just open.
+struct ReportBoxAction {
+    bool submit = false;
+    bool close = false;
+};
+// Draw the box for the current step. Options: one button per server
+// option (clicking submits that option). Text: multi-line details
+// field + Report button (mandatory text blocks submit with a field
+// error). Messages: checkbox list + Report button (disabled while
+// nothing is selected). Done: thanks text + Close. Failed: the
+// server error + Close. Back (left button, once an option was
+// chosen) returns to the options list.
+ReportBoxAction drawReportBox(cui_ctx *ui, ReportBoxState &state);
+
+// ------------------------------------------------------------- calendar jump
+// Jump to a date in history (history-part-view.md §5: the search bar's
+// jump-to-date). TDLib call is getChatMessageCalendar (td_api.tl
+// :13535 — the note's `getChatHistoryCalendar` does NOT exist); it
+// returns MessageCalendar (:4010): days in reverse chronological
+// order, each day carrying total_count and `message` — the FIRST
+// message sent on the day (:4005). Jumping to a date therefore means
+// jumping to that day's first message id; a day with no entry has no
+// message to jump to and its cell is disabled, never faked.
+// UNVERIFIED (td_api.tl doc on getChatMessageCalendar): day
+// boundaries follow the TDLib option "utc_time_offset", which Telim
+// does not read here — days are keyed by the device's LOCAL timezone,
+// so a day's first message can land on the adjacent local day when
+// the two offsets differ. The code says so where it matters.
+struct CalendarDay {
+    int32_t totalCount = 0;
+    int64_t firstMessageId = 0;  // the day's first message (jump target)
+    int64_t date = 0;            // unix seconds of that message
+};
+struct CalendarState {
+    bool open = false;
+    int64_t chatId = 0;
+    int year = 0, month = 0;  // displayed month, local time (0 = unset)
+    // Days with messages, keyed by local days-since-epoch.
+    std::map<int64_t, CalendarDay> days;
+    int64_t totalCount = 0;  // MessageCalendar.total_count
+    int64_t pendingExtra = 0;  // @extra of the in-flight calendar call
+    bool loaded = false;       // at least one page arrived
+    int64_t oldestLoadedMessageId = 0;  // from_message_id for paging
+    bool morePages = false;    // the last page may not be the oldest
+    std::string error;
+    int64_t jumpMessageId = 0;  // set once when a day is picked (the
+                                // caller jumps, then clears it)
+    // Set by the "Load earlier days" button: the caller (history.cpp)
+    // issues requestCalendar with oldestLoadedMessageId and clears it.
+    bool loadMoreRequested = false;
+};
+// Pure: local-time parts of a unix time (localtime_r; month 1..12).
+void calendarDateParts(int64_t unixTime, int &year, int &month, int &day);
+// Pure: days since the local epoch for a unix time (local-time day
+// key used by CalendarState::days).
+int64_t calendarDayKey(int64_t unixTime);
+// Pure: unix time of local midnight for a Y/M/D (mktime), or 0 when
+// the date is invalid.
+int64_t calendarDayStart(int year, int month, int day);
+// Pure: parse a `messageCalendar` frame into its days (newest first)
+// plus total_count. A non-calendar frame yields an empty result.
+struct ParsedCalendar {
+    int64_t totalCount = 0;
+    std::vector<CalendarDay> days;
+};
+ParsedCalendar parseMessageCalendar(const Json &frame);
+// Pure: one month-grid cell. day == 0 is a blank (padding) cell.
+struct CalendarCell {
+    int day = 0;  // 1..31, 0 = blank
+    bool hasMessages = false;
+    int64_t dayKey = 0;
+    int64_t firstMessageId = 0;
+};
+// Pure: the month grid for (year, month): leading blanks for the
+// weekday of the 1st (Monday-first), then one cell per day, flagged
+// from `days`. Empty when the month is invalid.
+std::vector<CalendarCell> calendarMonthGrid(
+    int year, int month, const std::map<int64_t, CalendarDay> &days);
+// Issue a getChatMessageCalendar request (filter
+// searchMessagesFilterEmpty — all messages) and record the @extra.
+// fromMessageId == 0 starts from the last message; otherwise pages
+// older days. Returns the @extra (0 when nothing was sent).
+int64_t requestCalendar(ApiWrap &api, CalendarState &state, int64_t chatId,
+                        int64_t fromMessageId);
+// Route one TDLib frame into the calendar state. Consumes the
+// messageCalendar response / error frame whose @extra matches
+// pendingExtra (merges the page's days, sets loaded / morePages).
+// Returns true when consumed.
+bool applyCalendarResponse(CalendarState &state, const Json &frame);
+// Draw the calendar dialog (month grid + prev/next month + "Load
+// earlier days" paging). Returns the jump target message id once,
+// when a day is picked (0 while open / cancelled). Cancel closes
+// the dialog and returns 0.
+int64_t drawCalendarDialog(cui_ctx *ui, CalendarState &state);
+// Mock seeding (mock mode only): build the calendar days from a
+// chat's loaded messages (first message per local day), so the dialog
+// is demonstrable offline. Live mode never calls this.
+void seedCalendarDays(CalendarState &state,
+                      const std::vector<data::Message> &messages);
+
 // ------------------------------------------------------- delete-message box
 // Delete-message confirm (boxes.md §16, delete_messages_box.cpp):
 // revoke (delete for everyone) vs delete-for-self, plus "clear this
@@ -340,6 +548,11 @@ struct GifTabState {
     int64_t pendingExtra = 0;  // @extra of the in-flight query (0 = none)
     std::vector<inline_bots::InlineResult> mockResults;
     bool mockSeeded = false;
+    // Saved GIFs (boxes-A): getSavedAnimations is requested once per
+    // picker open (live) and lands in Session::savedAnimations via
+    // ApiWrap; this only tracks the request so it is not re-issued.
+    bool savedRequested = false;  // getSavedAnimations sent (live)
+    int64_t savedPendingExtra = 0;  // @extra of the in-flight request
 };
 // Seed mock GIF rows (mock mode only): three named animations so the
 // tab is demonstrable offline. Live mode never calls this.
