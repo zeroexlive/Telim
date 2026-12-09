@@ -142,8 +142,6 @@ public:
     int64_t requestChats();   // getChats(chatListMain, limit 100)
     int64_t requestChat(int64_t chatId);  // getChat(chatId)
     int64_t requestHistory(int64_t chatId, int64_t fromMessageId, int limit);
-    int64_t sendTextMessage(int64_t chatId, const std::string &text);
-    int64_t markChatRead(int64_t chatId, int64_t lastMessageId);
     int64_t logout();
 
     // Low-level send (used by the requests above). Returns the @extra id.

@@ -1,0 +1,973 @@
+// Telim — ApiWrap implementation. See api_wrap.h for the design and the
+// review citations. All request shapes follow td_api.tl v1.8.71.
+
+#include "apiwrap/api_wrap.h"
+
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <random>
+
+namespace telim {
+
+namespace {
+
+Json obj(const char *type) {
+    Json j = Json::makeObj();
+    j.set("@type", Json::makeStr(type));
+    return j;
+}
+
+int64_t fieldInt(const Json &o, const char *key, int64_t fallback = 0) {
+    const Json *v = o.find(key);
+    return v ? v->asInt(fallback) : fallback;
+}
+
+std::string fieldStr(const Json &o, const char *key) {
+    const Json *v = o.find(key);
+    return v ? v->asString() : std::string();
+}
+
+int32_t randomSendingId() {
+    static std::mt19937 rng{std::random_device{}()};
+    static std::uniform_int_distribution<int32_t> dist{1, INT32_MAX};
+    int32_t id = 0;
+    while (id == 0) id = dist(rng);
+    return id;
+}
+
+int64_t nowSeconds() {
+    return (int64_t)std::chrono::system_clock::to_time_t(
+        std::chrono::system_clock::now());
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------- AlbumSend
+void AlbumSend::addItem(AlbumItemInput input) {
+    items_.push_back(Item{std::move(input), false, Json()});
+}
+
+bool AlbumSend::prepareItem(size_t index, Json content) {
+    if (index >= items_.size() || state_ != State::Preparing) return false;
+    items_[index].ready = true;
+    items_[index].content = std::move(content);
+    if (allReady()) state_ = State::Ready;
+    return true;
+}
+
+void AlbumSend::failItem(size_t /*index*/) {
+    if (state_ == State::Preparing) state_ = State::Failed;
+}
+
+void AlbumSend::cancel() {
+    if (state_ == State::Preparing || state_ == State::Ready)
+        state_ = State::Cancelled;
+}
+
+void AlbumSend::markSent() {
+    if (state_ == State::Ready) state_ = State::Sent;
+}
+
+bool AlbumSend::allReady() const {
+    if (items_.empty()) return false;
+    for (const Item &it : items_)
+        if (!it.ready) return false;
+    return true;
+}
+
+// ---------------------------------------------------------------- ApiWrap
+ApiWrap::ApiWrap(TdClient &td, data::Session &session)
+    : td_(td), session_(session) {
+    polls_ = std::make_unique<api::PollsManager>(td_);
+    stickers_ = std::make_unique<api::StickersManager>(td_);
+    chatFilters_ = std::make_unique<api::ChatFiltersManager>(td_);
+    invites_ = std::make_unique<api::InvitesManager>(td_);
+    premium_ = std::make_unique<api::PremiumManager>(td_);
+    stars_ = std::make_unique<api::StarsManager>(td_);
+    stories_ = std::make_unique<api::StoriesManager>(td_);
+    bots_ = std::make_unique<api::BotsManager>(td_);
+    reactions_ = std::make_unique<api::ReactionsManager>(td_);
+}
+
+bool ApiWrap::hasInflightWork() const {
+    return !pendingSends_.empty() || !albums_.empty() ||
+           !modifyRequests_.empty();
+}
+
+void ApiWrap::registerModifyRequest(const std::string &key) {
+    modifyRequests_[key] = true;
+}
+
+void ApiWrap::clearModifyRequest(const std::string &key) {
+    modifyRequests_.erase(key);
+}
+
+// ---------------------------------------------------------------- helpers
+Json ApiWrap::formattedText(const std::string &text) {
+    Json f = obj("formattedText");
+    f.set("text", Json::makeStr(text));
+    f.set("entities", Json::makeArr());
+    return f;
+}
+
+Json ApiWrap::messageThreadTopic() {
+    Json t = obj("messageTopicThread");
+    t.set("message_thread_id", Json::makeInt(0));
+    return t;
+}
+
+Json ApiWrap::inputReplyTo(int64_t messageId) {
+    if (messageId == 0) return Json();  // null: no reply
+    Json r = obj("inputMessageReplyToMessage");
+    r.set("message_id", Json::makeInt(messageId));
+    r.set("quote", Json());
+    r.set("checklist_task_id", Json::makeInt(0));
+    r.set("poll_option_id", Json::makeStr(""));
+    return r;
+}
+
+Json ApiWrap::sendOptions(const SendOptions &opts, int32_t sendingId) {
+    Json o = obj("messageSendOptions");
+    o.set("suggested_post_info", Json());
+    o.set("disable_notification", Json::makeBool(opts.disableNotification));
+    o.set("from_background", Json::makeBool(false));
+    o.set("protect_content", Json::makeBool(opts.protectContent));
+    o.set("allow_paid_broadcast", Json::makeBool(false));
+    o.set("paid_message_star_count", Json::makeInt(opts.paidStarCount));
+    o.set("update_order_of_installed_sticker_sets", Json::makeBool(false));
+    if (opts.sendWhenOnline) {
+        o.set("scheduling_state", obj("messageSchedulingStateSendWhenOnline"));
+    } else if (opts.scheduleDate != 0) {
+        Json s = obj("messageSchedulingStateSendAtDate");
+        s.set("send_date", Json::makeInt(opts.scheduleDate));
+        s.set("repeat_period", Json::makeInt(opts.scheduleRepeatPeriod));
+        o.set("scheduling_state", std::move(s));
+    } else {
+        o.set("scheduling_state", Json());
+    }
+    o.set("effect_id", Json::makeInt(opts.effectId));
+    o.set("sending_id", Json::makeInt(sendingId));
+    o.set("only_preview", Json::makeBool(false));
+    return o;
+}
+
+Json ApiWrap::inputPhotoContent(const std::string &path,
+                                const std::string &caption) {
+    Json file = obj("inputFileLocal");
+    file.set("path", Json::makeStr(path));
+    Json photo = obj("inputPhoto");
+    photo.set("photo", std::move(file));
+    photo.set("thumbnail", Json());
+    photo.set("video", Json());
+    photo.set("added_sticker_file_ids", Json::makeArr());
+    photo.set("width", Json::makeInt(0));
+    photo.set("height", Json::makeInt(0));
+    Json c = obj("inputMessagePhoto");
+    c.set("photo", std::move(photo));
+    c.set("caption", formattedText(caption));
+    c.set("show_caption_above_media", Json::makeBool(false));
+    c.set("self_destruct_type", Json());
+    c.set("has_spoiler", Json::makeBool(false));
+    return c;
+}
+
+Json ApiWrap::inputDocumentContent(const std::string &path,
+                                   const std::string &caption) {
+    Json file = obj("inputFileLocal");
+    file.set("path", Json::makeStr(path));
+    Json doc = obj("inputDocument");
+    doc.set("document", std::move(file));
+    doc.set("thumbnail", Json());
+    doc.set("disable_content_type_detection", Json::makeBool(false));
+    Json c = obj("inputMessageDocument");
+    c.set("document", std::move(doc));
+    c.set("caption", formattedText(caption));
+    return c;
+}
+
+int64_t ApiWrap::trackSend(const Json &request, int32_t sendingId) {
+    int64_t extra = td_.send(request);
+    pendingSends_[extra] = std::to_string(sendingId);
+    return extra;
+}
+
+void ApiWrap::forgetSend(int32_t sendingId) {
+    std::string want = std::to_string(sendingId);
+    for (auto it = pendingSends_.begin(); it != pendingSends_.end();) {
+        if (it->second == want)
+            it = pendingSends_.erase(it);
+        else
+            ++it;
+    }
+}
+
+// ---------------------------------------------------------------- dialogs
+int64_t ApiWrap::requestChats() { return requestMoreChats(100); }
+
+int64_t ApiWrap::requestMoreChats(int limit) {
+    Json list = obj("chatListMain");
+    Json req = obj("getChats");
+    req.set("chat_list", std::move(list));
+    req.set("limit", Json::makeInt(limit));
+    int64_t extra = td_.send(req);
+    pending_[extra] = "chats";
+    return extra;
+}
+
+int64_t ApiWrap::requestChat(int64_t chatId) {
+    Json req = obj("getChat");
+    req.set("chat_id", Json::makeInt(chatId));
+    int64_t extra = td_.send(req);
+    pending_[extra] = "chat";
+    return extra;
+}
+
+int64_t ApiWrap::toggleChatIsPinned(int64_t chatId, bool isPinned) {
+    Json list = obj("chatListMain");
+    Json req = obj("toggleChatIsPinned");
+    req.set("chat_list", std::move(list));
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("is_pinned", Json::makeBool(isPinned));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::setPinnedChats(const std::vector<int64_t> &chatIds) {
+    Json list = obj("chatListMain");
+    Json ids = Json::makeArr();
+    for (int64_t id : chatIds) ids.push(Json::makeInt(id));
+    Json req = obj("setPinnedChats");
+    req.set("chat_list", std::move(list));
+    req.set("chat_ids", std::move(ids));
+    return td_.send(req);
+}
+
+// ---------------------------------------------------------------- peers
+int64_t ApiWrap::requestFullInfo(int64_t chatId) {
+    // getChat returns the chat object; the caller then picks
+    // requestSupergroupFullInfo / requestBasicGroupFullInfo from its kind.
+    return requestChat(chatId);
+}
+
+int64_t ApiWrap::requestSupergroupFullInfo(int64_t supergroupId) {
+    Json req = obj("getSupergroupFullInfo");
+    req.set("supergroup_id", Json::makeInt(supergroupId));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::requestBasicGroupFullInfo(int64_t basicGroupId) {
+    Json req = obj("getBasicGroupFullInfo");
+    req.set("basic_group_id", Json::makeInt(basicGroupId));
+    return td_.send(req);
+}
+
+// ---------------------------------------------------------------- history
+int64_t ApiWrap::requestHistory(int64_t chatId, int64_t fromMessageId,
+                                int limit) {
+    Json req = obj("getChatHistory");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("from_message_id", Json::makeInt(fromMessageId));
+    req.set("offset", Json::makeInt(0));
+    req.set("limit", Json::makeInt(limit));
+    req.set("only_local", Json::makeBool(false));
+    int64_t extra = td_.send(req);
+    pending_[extra] = "history:" + std::to_string(chatId);
+    return extra;
+}
+
+int64_t ApiWrap::requestMessage(int64_t chatId, int64_t messageId) {
+    Json req = obj("getMessage");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("message_id", Json::makeInt(messageId));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::getChatMessageByDate(int64_t chatId, int32_t date) {
+    Json req = obj("getChatMessageByDate");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("date", Json::makeInt(date));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::searchChatMessages(int64_t chatId, const std::string &query,
+                                    const std::string &filterType,
+                                    int64_t fromMessageId, int limit) {
+    Json req = obj("searchChatMessages");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("topic_id", messageThreadTopic());
+    req.set("query", Json::makeStr(query));
+    req.set("sender_id", Json());
+    req.set("from_message_id", Json::makeInt(fromMessageId));
+    req.set("offset", Json::makeInt(0));
+    req.set("limit", Json::makeInt(limit));
+    req.set("filter", obj(filterType.c_str()));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::getChatPinnedMessage(int64_t chatId) {
+    Json req = obj("getChatPinnedMessage");
+    req.set("chat_id", Json::makeInt(chatId));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::getChatMessageCalendar(int64_t chatId,
+                                        const std::string &filterType,
+                                        int64_t fromMessageId) {
+    Json req = obj("getChatMessageCalendar");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("topic_id", messageThreadTopic());
+    req.set("filter", obj(filterType.c_str()));
+    req.set("from_message_id", Json::makeInt(fromMessageId));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::getSavedMessagesTopicHistory(int64_t topicId,
+                                             int64_t fromMessageId,
+                                             int limit) {
+    Json req = obj("getSavedMessagesTopicHistory");
+    req.set("saved_messages_topic_id", Json::makeInt(topicId));
+    req.set("from_message_id", Json::makeInt(fromMessageId));
+    req.set("offset", Json::makeInt(0));
+    req.set("limit", Json::makeInt(limit));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::getForumTopic(int64_t chatId, int32_t forumTopicId) {
+    Json req = obj("getForumTopic");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("forum_topic_id", Json::makeInt(forumTopicId));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::getChatEventLog(int64_t chatId, int64_t fromEventId,
+                                 int limit) {
+    Json filters = obj("chatEventLogFilters");
+    filters.set("message_edits", Json::makeBool(true));
+    filters.set("message_deletions", Json::makeBool(true));
+    filters.set("message_pins", Json::makeBool(true));
+    filters.set("member_joins", Json::makeBool(true));
+    filters.set("member_leaves", Json::makeBool(true));
+    filters.set("member_invites", Json::makeBool(true));
+    filters.set("member_promotions", Json::makeBool(true));
+    filters.set("member_restrictions", Json::makeBool(true));
+    filters.set("member_tag_changes", Json::makeBool(true));
+    filters.set("info_changes", Json::makeBool(true));
+    filters.set("setting_changes", Json::makeBool(true));
+    filters.set("invite_link_changes", Json::makeBool(true));
+    filters.set("video_chat_changes", Json::makeBool(true));
+    filters.set("forum_changes", Json::makeBool(true));
+    filters.set("subscription_extensions", Json::makeBool(true));
+    Json req = obj("getChatEventLog");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("query", Json::makeStr(""));
+    req.set("from_event_id", Json::makeInt(fromEventId));
+    req.set("limit", Json::makeInt(limit));
+    req.set("filters", std::move(filters));
+    req.set("user_ids", Json::makeArr());
+    return td_.send(req);
+}
+
+// ---------------------------------------------------------------- sending
+int64_t ApiWrap::sendText(int64_t chatId, const std::string &text,
+                          const SendOptions &opts) {
+    data::Session::LocalEcho echo =
+        session_.insertLocalMessage(chatId, text, "Text");
+    if (echo.tempId == 0) return 0;
+    Json preview = obj("linkPreviewOptions");
+    preview.set("is_disabled", Json::makeBool(true));
+    preview.set("url", Json::makeStr(""));
+    preview.set("force_small_media", Json::makeBool(false));
+    preview.set("force_large_media", Json::makeBool(false));
+    preview.set("show_above_text", Json::makeBool(false));
+    Json content = obj("inputMessageText");
+    content.set("text", formattedText(text));
+    content.set("link_preview_options", std::move(preview));
+    content.set("clear_draft", Json::makeBool(opts.clearDraft));
+    Json req = obj("sendMessage");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("topic_id", messageThreadTopic());
+    req.set("reply_to", inputReplyTo(opts.replyToMessageId));
+    req.set("options", sendOptions(opts, echo.sendingId));
+    req.set("reply_markup", Json());
+    req.set("input_message_content", std::move(content));
+    return trackSend(req, echo.sendingId);
+}
+
+int64_t ApiWrap::sendFile(int64_t chatId, const std::string &path,
+                          const std::string &caption, bool isPhoto,
+                          const SendOptions &opts) {
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) return 0;
+    data::Session::LocalEcho echo = session_.insertLocalMessage(
+        chatId, caption.empty() ? (isPhoto ? "[Photo]" : "[File]") : caption,
+        isPhoto ? "Photo" : "Document");
+    if (echo.tempId == 0) return 0;
+    Json content = isPhoto ? inputPhotoContent(path, caption)
+                           : inputDocumentContent(path, caption);
+    Json req = obj("sendMessage");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("topic_id", messageThreadTopic());
+    req.set("reply_to", inputReplyTo(opts.replyToMessageId));
+    req.set("options", sendOptions(opts, echo.sendingId));
+    req.set("reply_markup", Json());
+    req.set("input_message_content", std::move(content));
+    return trackSend(req, echo.sendingId);
+}
+
+int64_t ApiWrap::sendAlbum(int64_t chatId,
+                           const std::vector<AlbumItemInput> &items,
+                           const SendOptions &opts) {
+    if (items.empty()) return 0;
+    // Phase 1 — prepare: one local echo per item, then build every
+    // input content. Any failure fails the whole album before any
+    // network call (cancel-one-cancels-the-album).
+    AlbumSend pipeline;
+    std::vector<int64_t> tempIds;
+    for (const AlbumItemInput &item : items) {
+        pipeline.addItem(item);
+        data::Session::LocalEcho echo = session_.insertLocalMessage(
+            chatId,
+            item.caption.empty()
+                ? (item.isPhoto ? "[Photo]" : "[File]")
+                : item.caption,
+            item.isPhoto ? "Photo" : "Document");
+        if (echo.tempId == 0) {
+            pipeline.failItem(tempIds.size());
+            break;
+        }
+        tempIds.push_back(echo.tempId);
+    }
+    for (size_t i = 0; i < items.size(); i++) {
+        if (pipeline.state() != AlbumSend::State::Preparing) break;
+        std::error_code ec;
+        if (!std::filesystem::exists(items[i].path, ec)) {
+            pipeline.failItem(i);
+            break;
+        }
+        Json content = items[i].isPhoto
+                           ? inputPhotoContent(items[i].path, items[i].caption)
+                           : inputDocumentContent(items[i].path,
+                                                  items[i].caption);
+        pipeline.prepareItem(i, std::move(content));
+    }
+    if (pipeline.state() != AlbumSend::State::Ready) {
+        for (int64_t tempId : tempIds)
+            session_.failLocalMessage(tempId, "album preparation failed");
+        return 0;
+    }
+    // Phase 2 — ONE sendMessageAlbum with all items. TDLib uploads the
+    // inputFileLocal files internally as part of this single call (there
+    // is no uploadFile in td_api.tl v1.8.71); if one upload fails, the
+    // whole album fails and updateMessageSendFailed marks the echoes.
+    Json contents = Json::makeArr();
+    for (const AlbumSend::Item &it : pipeline.items())
+        contents.push(it.content);
+    Json req = obj("sendMessageAlbum");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("topic_id", messageThreadTopic());
+    req.set("reply_to", inputReplyTo(opts.replyToMessageId));
+    req.set("options", sendOptions(opts, randomSendingId()));
+    req.set("input_message_contents", std::move(contents));
+    int64_t extra = td_.send(req);
+    int64_t albumId = nextAlbumId_++;
+    albums_[albumId] = AlbumRecord{chatId, tempIds};
+    pending_[extra] = "album:" + std::to_string(albumId);
+    pipeline.markSent();
+    return extra;
+}
+
+int64_t ApiWrap::forwardMessages(int64_t chatId, int64_t fromChatId,
+                                 const std::vector<int64_t> &messageIds,
+                                 const SendOptions &opts, bool sendCopy,
+                                 bool removeCaption) {
+    if (messageIds.empty()) return 0;
+    // Forwarded copies appear as new local echoes first (apiwrap.md
+    // §3.9) — for messages already in the local window.
+    const data::Chat *from = session_.chat(fromChatId);
+    if (from) {
+        for (int64_t id : messageIds) {
+            for (const data::Message &m : from->messages) {
+                if (m.id == id) {
+                    session_.insertLocalMessage(chatId, m.text, m.kind);
+                    break;
+                }
+            }
+        }
+    }
+    Json ids = Json::makeArr();
+    for (int64_t id : messageIds) ids.push(Json::makeInt(id));
+    Json req = obj("forwardMessages");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("topic_id", messageThreadTopic());
+    req.set("from_chat_id", Json::makeInt(fromChatId));
+    req.set("message_ids", std::move(ids));
+    req.set("options", sendOptions(opts, randomSendingId()));
+    req.set("send_copy", Json::makeBool(sendCopy));
+    req.set("remove_caption", Json::makeBool(removeCaption));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::editMessageText(int64_t chatId, int64_t messageId,
+                                 const std::string &text) {
+    Json preview = obj("linkPreviewOptions");
+    preview.set("is_disabled", Json::makeBool(true));
+    preview.set("url", Json::makeStr(""));
+    preview.set("force_small_media", Json::makeBool(false));
+    preview.set("force_large_media", Json::makeBool(false));
+    preview.set("show_above_text", Json::makeBool(false));
+    Json content = obj("inputMessageText");
+    content.set("text", formattedText(text));
+    content.set("link_preview_options", std::move(preview));
+    content.set("clear_draft", Json::makeBool(false));
+    Json req = obj("editMessageText");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("message_id", Json::makeInt(messageId));
+    req.set("reply_markup", Json());
+    req.set("input_message_content", std::move(content));
+    registerModifyRequest("edit:" + std::to_string(chatId) + ":" +
+                          std::to_string(messageId));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::editMessageCaption(int64_t chatId, int64_t messageId,
+                                    const std::string &caption) {
+    Json req = obj("editMessageCaption");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("message_id", Json::makeInt(messageId));
+    req.set("reply_markup", Json());
+    req.set("caption", formattedText(caption));
+    req.set("show_caption_above_media", Json::makeBool(false));
+    registerModifyRequest("edit:" + std::to_string(chatId) + ":" +
+                          std::to_string(messageId));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::editMessageMedia(int64_t chatId, int64_t messageId,
+                                  const std::string &path, bool isPhoto,
+                                  const std::string &caption) {
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) return 0;
+    Json content = isPhoto ? inputPhotoContent(path, caption)
+                           : inputDocumentContent(path, caption);
+    Json req = obj("editMessageMedia");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("message_id", Json::makeInt(messageId));
+    req.set("reply_markup", Json());
+    req.set("input_message_content", std::move(content));
+    registerModifyRequest("edit:" + std::to_string(chatId) + ":" +
+                          std::to_string(messageId));
+    return td_.send(req);
+}
+
+// ---------------------------------------------------------------- actions
+int64_t ApiWrap::deleteMessages(int64_t chatId,
+                                const std::vector<int64_t> &ids, bool revoke) {
+    Json arr = Json::makeArr();
+    for (int64_t id : ids) arr.push(Json::makeInt(id));
+    Json req = obj("deleteMessages");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("message_ids", std::move(arr));
+    req.set("revoke", Json::makeBool(revoke));
+    registerModifyRequest("delete:" + std::to_string(chatId));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::deleteChatHistory(int64_t chatId, bool removeFromChatList,
+                                   bool revoke) {
+    Json req = obj("deleteChatHistory");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("remove_from_chat_list", Json::makeBool(removeFromChatList));
+    req.set("revoke", Json::makeBool(revoke));
+    registerModifyRequest("delete-history:" + std::to_string(chatId));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::deleteChatMessagesBySender(int64_t chatId, int64_t senderId) {
+    Json sender = obj("messageSenderUser");
+    sender.set("user_id", Json::makeInt(senderId));
+    Json req = obj("deleteChatMessagesBySender");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("sender_id", std::move(sender));
+    registerModifyRequest("delete-sender:" + std::to_string(chatId));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::viewMessages(int64_t chatId, const std::vector<int64_t> &ids,
+                              bool forceRead) {
+    Json arr = Json::makeArr();
+    for (int64_t id : ids) arr.push(Json::makeInt(id));
+    Json req = obj("viewMessages");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("message_ids", std::move(arr));
+    req.set("source", obj("messageSourceChatHistory"));
+    req.set("force_read", Json::makeBool(forceRead));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::readAllChatMentions(int64_t chatId) {
+    Json req = obj("readAllChatMentions");
+    req.set("chat_id", Json::makeInt(chatId));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::pinChatMessage(int64_t chatId, int64_t messageId,
+                                bool disableNotification, bool onlyForSelf) {
+    Json req = obj("pinChatMessage");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("message_id", Json::makeInt(messageId));
+    req.set("disable_notification", Json::makeBool(disableNotification));
+    req.set("only_for_self", Json::makeBool(onlyForSelf));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::unpinChatMessage(int64_t chatId, int64_t messageId) {
+    Json req = obj("unpinChatMessage");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("message_id", Json::makeInt(messageId));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::unpinAllChatMessages(int64_t chatId) {
+    Json req = obj("unpinAllChatMessages");
+    req.set("chat_id", Json::makeInt(chatId));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::sendChatAction(int64_t chatId, const std::string &actionType,
+                                int32_t progress) {
+    Json action = obj(actionType.c_str());
+    // Uploading actions carry a progress percentage (td_api.tl:7374).
+    if (actionType.rfind("chatActionUploading", 0) == 0)
+        action.set("progress", Json::makeInt(progress));
+    Json req = obj("sendChatAction");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("topic_id", messageThreadTopic());
+    req.set("business_connection_id", Json::makeStr(""));
+    req.set("action", std::move(action));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::setChatDraftMessage(int64_t chatId, const std::string &text,
+                                     int64_t replyToMessageId) {
+    Json preview = obj("linkPreviewOptions");
+    preview.set("is_disabled", Json::makeBool(true));
+    preview.set("url", Json::makeStr(""));
+    preview.set("force_small_media", Json::makeBool(false));
+    preview.set("force_large_media", Json::makeBool(false));
+    preview.set("show_above_text", Json::makeBool(false));
+    Json content = obj("draftMessageContentText");
+    content.set("text", formattedText(text));
+    content.set("link_preview_options", std::move(preview));
+    Json draft = obj("draftMessage");
+    draft.set("reply_to", inputReplyTo(replyToMessageId));
+    draft.set("date", Json::makeInt((int32_t)nowSeconds()));
+    draft.set("content", std::move(content));
+    draft.set("effect_id", Json::makeInt(0));
+    draft.set("suggested_post_info", Json());
+    Json req = obj("setChatDraftMessage");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("topic_id", messageThreadTopic());
+    req.set("draft_message", std::move(draft));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::getMessageLink(int64_t chatId, int64_t messageId,
+                                bool forAlbum) {
+    Json req = obj("getMessageLink");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("message_id", Json::makeInt(messageId));
+    req.set("media_timestamp", Json::makeInt(0));
+    req.set("checklist_task_id", Json::makeInt(0));
+    req.set("poll_option_id", Json::makeStr(""));
+    req.set("for_album", Json::makeBool(forAlbum));
+    req.set("in_message_thread", Json::makeBool(false));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::getLinkPreview(const std::string &text) {
+    Json preview = obj("linkPreviewOptions");
+    preview.set("is_disabled", Json::makeBool(false));
+    preview.set("url", Json::makeStr(""));
+    preview.set("force_small_media", Json::makeBool(false));
+    preview.set("force_large_media", Json::makeBool(false));
+    preview.set("show_above_text", Json::makeBool(false));
+    Json req = obj("getLinkPreview");
+    req.set("text", formattedText(text));
+    req.set("link_preview_options", std::move(preview));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::getChatSponsoredMessages(int64_t chatId) {
+    Json req = obj("getChatSponsoredMessages");
+    req.set("chat_id", Json::makeInt(chatId));
+    return td_.send(req);
+}
+
+// ------------------------------------------------- channels / contacts
+int64_t ApiWrap::joinChat(int64_t chatId) {
+    Json req = obj("joinChat");
+    req.set("chat_id", Json::makeInt(chatId));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::leaveChat(int64_t chatId) {
+    Json req = obj("leaveChat");
+    req.set("chat_id", Json::makeInt(chatId));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::setBio(const std::string &bio) {
+    Json req = obj("setBio");
+    req.set("bio", Json::makeStr(bio));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::getGroupsInCommon(int64_t userId, int64_t offsetChatId,
+                                   int32_t limit) {
+    Json req = obj("getGroupsInCommon");
+    req.set("user_id", Json::makeInt(userId));
+    req.set("offset_chat_id", Json::makeInt(offsetChatId));
+    req.set("limit", Json::makeInt(limit));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::getContacts() {
+    Json req = obj("getContacts");
+    return td_.send(req);
+}
+
+int64_t ApiWrap::getUserProfilePhotos(int64_t userId, int32_t offset,
+                                      int32_t limit) {
+    Json req = obj("getUserProfilePhotos");
+    req.set("user_id", Json::makeInt(userId));
+    req.set("offset", Json::makeInt(offset));
+    req.set("limit", Json::makeInt(limit));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::setSupergroupStickerSet(int64_t supergroupId,
+                                         int64_t stickerSetId) {
+    Json req = obj("setSupergroupStickerSet");
+    req.set("supergroup_id", Json::makeInt(supergroupId));
+    req.set("sticker_set_id", Json::makeInt(stickerSetId));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::getBlockedMessageSenders(const std::string &blockList,
+                                          int32_t offset, int32_t limit) {
+    // BlockList has two constructors: blockListMain and blockListStories.
+    Json req = obj("getBlockedMessageSenders");
+    req.set("block_list", obj(blockList.c_str()));
+    req.set("offset", Json::makeInt(offset));
+    req.set("limit", Json::makeInt(limit));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::setMessageSenderBlockList(int64_t senderId,
+                                           const std::string &blockList) {
+    Json sender = obj("messageSenderUser");
+    sender.set("user_id", Json::makeInt(senderId));
+    Json req = obj("setMessageSenderBlockList");
+    req.set("sender_id", std::move(sender));
+    // Empty blockList unblocks (null); otherwise blockListMain/Stories.
+    req.set("block_list", blockList.empty() ? Json() : obj(blockList.c_str()));
+    return td_.send(req);
+}
+
+// ---------------------------------------------------------------- updates
+void ApiWrap::handleErrorResponse(const Json &error) {
+    const Json *extra = error.find("@extra");
+    int64_t ex = extra ? extra->asInt() : 0;
+    std::string message = fieldStr(error, "message");
+    auto pit = pending_.find(ex);
+    if (pit != pending_.end()) {
+        std::string tag = pit->second;
+        pending_.erase(pit);
+        if (tag.rfind("album:", 0) == 0) {
+            int64_t albumId = std::stoll(tag.substr(6));
+            auto ait = albums_.find(albumId);
+            if (ait != albums_.end()) {
+                for (int64_t tempId : ait->second.tempIds)
+                    session_.failLocalMessage(tempId, message);
+                albums_.erase(ait);
+            }
+        }
+        return;
+    }
+    auto sit = pendingSends_.find(ex);
+    if (sit != pendingSends_.end()) {
+        int32_t sendingId = (int32_t)std::stol(sit->second);
+        pendingSends_.erase(sit);
+        session_.failLocalMessageBySendingId(sendingId, message);
+    }
+}
+
+void ApiWrap::handleUpdates(const std::vector<Json> &updates,
+                            int64_t openChatId) {
+    for (const Json &u : updates) {
+        std::string t = u.tdType();
+        const Json *extra = u.find("@extra");
+        int64_t ex = extra ? extra->asInt() : 0;
+
+        if (t == "error") {
+            handleErrorResponse(u);
+            continue;
+        }
+        if (t == "updateNewChat") {
+            const Json *c = u.find("chat");
+            if (c) session_.upsertChat(*c);
+        } else if (t == "updateChatTitle") {
+            session_.setChatTitle(fieldInt(u, "chat_id"),
+                                  fieldStr(u, "title"));
+        } else if (t == "updateChatLastMessage") {
+            const Json *lm = u.find("last_message");
+            const Json *pos = u.find("positions");
+            if (lm && pos)
+                session_.applyLastMessage(fieldInt(u, "chat_id"), *lm, *pos);
+        } else if (t == "updateChatPosition") {
+            const Json *p = u.find("position");
+            if (p) session_.applyChatPosition(fieldInt(u, "chat_id"), *p);
+        } else if (t == "updateChatReadInbox") {
+            session_.applyChatReadInbox(fieldInt(u, "chat_id"),
+                                        fieldInt(u, "last_read_inbox_message_id"),
+                                        (int)fieldInt(u, "unread_count"));
+        } else if (t == "updateChatReadOutbox") {
+            session_.applyChatReadOutbox(
+                fieldInt(u, "chat_id"),
+                fieldInt(u, "last_read_outbox_message_id"));
+        } else if (t == "updateChatUnreadMentionCount") {
+            session_.setUnreadMentions(
+                fieldInt(u, "chat_id"),
+                (int)fieldInt(u, "unread_mention_count"));
+        } else if (t == "updateChatUnreadReactionCount") {
+            session_.setUnreadReactions(
+                fieldInt(u, "chat_id"),
+                (int)fieldInt(u, "unread_reaction_count"));
+        } else if (t == "updateChatUnreadPollVoteCount") {
+            session_.setUnreadPollVotes(
+                fieldInt(u, "chat_id"),
+                (int)fieldInt(u, "unread_poll_vote_count"));
+        } else if (t == "updateChatDraftMessage") {
+            const Json *dm = u.find("draft_message");
+            if (dm && !dm->isNull())
+                session_.applyCloudDraft(fieldInt(u, "chat_id"), *dm);
+            else
+                session_.clearCloudDraft(fieldInt(u, "chat_id"));
+        } else if (t == "updateChatFolders") {
+            const Json *folders = u.find("chat_folders");
+            if (folders && folders->isArray()) {
+                for (const Json &info : folders->arr) {
+                    int32_t id = (int32_t)fieldInt(info, "id");
+                    int64_t e2 = chatFilters().getChatFolder(id);
+                    pending_[e2] = "folder:" + std::to_string(id);
+                }
+            }
+        } else if (t == "updateUser") {
+            const Json *user = u.find("user");
+            if (user) session_.applyUser(*user);
+        } else if (t == "updateUserStatus") {
+            const Json *st = u.find("status");
+            if (st) session_.applyUserStatus(fieldInt(u, "user_id"), *st);
+        } else if (t == "updateOption") {
+            const Json *value = u.find("value");
+            if (value) session_.applyOption(fieldStr(u, "name"), *value);
+        } else if (t == "updateNewMessage") {
+            const Json *m = u.find("message");
+            if (m) {
+                session_.applyNewMessage(
+                    *m, openChatId != 0 &&
+                            fieldInt(*m, "chat_id") == openChatId);
+            }
+        } else if (t == "updateMessageContent") {
+            const Json *nc = u.find("new_content");
+            if (nc)
+                session_.applyMessageContent(fieldInt(u, "chat_id"),
+                                             fieldInt(u, "message_id"), *nc);
+        } else if (t == "updateMessageEdited") {
+            session_.applyMessageEdited(fieldInt(u, "chat_id"),
+                                        fieldInt(u, "message_id"), Json());
+        } else if (t == "updateDeleteMessages") {
+            const Json *ids = u.find("message_ids");
+            if (ids && ids->isArray()) {
+                std::vector<int64_t> v;
+                for (const Json &idv : ids->arr) v.push_back(idv.asInt());
+                session_.applyDeleteMessages(fieldInt(u, "chat_id"), v);
+            }
+        } else if (t == "updateMessageSendSucceeded") {
+            const Json *m = u.find("message");
+            if (m) {
+                int32_t sid = session_.applyMessageSendSucceeded(
+                    fieldInt(u, "old_message_id"), *m);
+                if (sid != 0) forgetSend(sid);
+            }
+        } else if (t == "updateMessageSendFailed") {
+            const Json *m = u.find("message");
+            const Json *err = u.find("error");
+            if (m && err) {
+                int32_t sid = session_.applyMessageSendFailed(
+                    fieldInt(u, "old_message_id"), *m, *err);
+                if (sid != 0) forgetSend(sid);
+            }
+        } else if (t == "chats") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() && it->second == "chats") {
+                pending_.erase(it);
+                const Json *ids = u.find("chat_ids");
+                if (ids && ids->isArray()) {
+                    for (const Json &idv : ids->arr) {
+                        int64_t e2 = requestChat(idv.asInt());
+                        pending_[e2] = "chat";
+                    }
+                }
+            }
+        } else if (t == "chat") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() && it->second == "chat") {
+                pending_.erase(it);
+                session_.upsertChat(u);
+            }
+        } else if (t == "messages") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end()) {
+                std::string tag = it->second;
+                pending_.erase(it);
+                const Json *arr = u.find("messages");
+                if (tag.rfind("history:", 0) == 0) {
+                    int64_t chatId = std::stoll(tag.substr(8));
+                    if (arr) session_.applyHistoryPage(chatId, *arr);
+                } else if (tag.rfind("album:", 0) == 0) {
+                    int64_t albumId = std::stoll(tag.substr(6));
+                    auto ait = albums_.find(albumId);
+                    if (ait != albums_.end() && arr) {
+                        std::vector<int64_t> serverIds;
+                        for (const Json &m : arr->arr)
+                            serverIds.push_back(fieldInt(m, "id"));
+                        session_.adoptEchoIds(ait->second.chatId,
+                                              ait->second.tempIds, serverIds);
+                        albums_.erase(ait);
+                    }
+                }
+            }
+        } else if (t == "message") {
+            // sendMessage echo (also delivered via updateNewMessage) and
+            // getMessage / getChatPinnedMessage / getChatMessageByDate
+            // responses: match by sending_id when it is a send echo.
+            if (session_.applySentMessageResponse(u)) pendingSends_.erase(ex);
+        } else if (t == "stickerSet") {
+            session_.setStickerSet(u);
+        } else if (t == "chatFolder") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() && it->second.rfind("folder:", 0) == 0)
+                pending_.erase(it);
+            session_.applyChatFolder(u);
+        } else if (t == "chatActiveStories") {
+            session_.applyActiveStories(fieldInt(u, "chat_id"), u);
+        }
+        // "error" responses are handled above; authorization updates are
+        // consumed by TdClient; everything else is ignored in this
+        // tranche (P2/P3 features fold their responses into the Session
+        // as their UI lands).
+    }
+}
+
+}  // namespace telim

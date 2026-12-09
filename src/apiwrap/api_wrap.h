@@ -1,0 +1,290 @@
+// Telim — ApiWrap: the session-level API facade (foundation tranche).
+//
+// Mirrors tdesktop `apiwrap.cpp/h` (7,206 lines) as documented in
+// ~/workspace/analysis/tdesktop-review/apiwrap.md — behaviour reference
+// only (GPLv3, no code copied). Where tdesktop's facade speaks MTProto,
+// Telim's speaks TDLib through TdClient::send(); the MTProto/update
+// machinery (api_updates.cpp, pts/seq, getDifference) is deleted, not
+// ported: TDLib pushes updates and owns sync (api.md §5.2).
+//
+// The facade does four jobs, same as tdesktop's (§1 of the note):
+//   1. Own the sub-managers — the nine per-feature managers in src/api/
+//      (polls, stickers, chat filters, invites, premium, stars, stories,
+//      bots, reactions), one accessor each. News has no manager: see the
+//      TODO(P3) marker in src/api/managers.h.
+//   2. Load the session's data — dialogs, full peers, history slices,
+//      shared media, pinned messages, sticker sets, file references.
+//   3. Send things — text, files, albums, forwards, edits, actions —
+//      including the local-echo contract and the album pipeline.
+//   4. Apply server output — handleUpdates() consumes TDLib updates and
+//      request responses into the Session (the TDLib-side equivalent of
+//      tdesktop's applyUpdates/applyAffectedMessages).
+//
+// The two contracts (review INDEX finding 12, apiwrap.md §4):
+//   * Local echo: every send inserts the message locally FIRST, keyed by
+//     an app-chosen random sending_id (int32, messageSendOptions.
+//     sending_id — td_api.tl:6907), then maps it via TDLib's
+//     updateMessageSendSucceeded / updateMessageSendFailed. See
+//     Session::insertLocalMessage / applyMessageSendSucceeded.
+//   * Albums: two-phase — prepare ALL items first, then ONE
+//     sendMessageAlbum call, never one call per item. TDLib v1.8.71 has
+//     no uploadFile function (grep-verified): files are handed to
+//     sendMessageAlbum as inputFileLocal and TDLib uploads them
+//     internally as part of the single call, failing the whole album if
+//     one upload fails. Telim's preparation phase (file existence +
+//     input-content building, AlbumSend) preserves the observable shape:
+//     nothing is sent until every item is ready; one failed item fails
+//     the whole album before any network call.
+//
+// TDLib function names below were verified by grep against td_api.tl
+// v1.8.71 (9 Dec 2026). Gaps are marked UNVERIFIED, never invented:
+//   * No archive function (no toggleChatIsArchived / setChatPosition):
+//     archive state is read-only from updateChatPosition
+//     (chatListArchive). There is deliberately NO toggleChatArchived
+//     method here — the P2 archive action must verify against a newer
+//     TDLib first.
+//   * No migrateChat: group migration is server-automatic; no method.
+//   * No getChatDraftMessage: cloud drafts arrive via
+//     updateChatDraftMessage only; setChatDraftMessage is the only call.
+//   * No setChatFolder / getChatFolders plural: folders arrive per id.
+//   * No getBlockedUsers: use getBlockedMessageSenders.
+//   * No deleteChatPhoto: deletion is setChatPhoto with an empty photo
+//     (verify at build time — no method here).
+//   * No getWebPagePreview: link previews are generated server-side on
+//     send (link_preview_options); getLinkPreview exists and is exposed.
+//   * viewMessages takes `source`, not message_thread_id (P1 passed the
+//     wrong field; TDLib ignored it — fixed here).
+
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "api/managers.h"
+#include "data/model.h"
+#include "json.h"
+#include "tdlib_client.h"
+
+namespace telim {
+
+// Options shared by the send* methods. Mirrors messageSendOptions
+// (td_api.tl:6909) for the fields the UI sets.
+struct SendOptions {
+    int64_t replyToMessageId = 0;
+    bool disableNotification = false;
+    bool protectContent = false;
+    int64_t effectId = 0;
+    int32_t scheduleDate = 0;  // unix seconds; 0 = send now
+    int32_t scheduleRepeatPeriod = 0;
+    bool sendWhenOnline = false;  // messageSchedulingStateSendWhenOnline
+    bool clearDraft = false;
+    int64_t paidStarCount = 0;
+};
+
+// One item of an album send.
+struct AlbumItemInput {
+    std::string path;
+    std::string caption;
+    bool isPhoto = true;
+};
+
+// The album pipeline state machine (apiwrap.md §3.9). Pure logic —
+// no TDLib calls — so unit tests can drive it without a client.
+//   Preparing -> Ready (all items prepared) -> Sent
+//   Preparing -> Failed (any item failed: cancel-one-cancels-the-album)
+//   any state -> Cancelled (user cancelled)
+class AlbumSend {
+public:
+    enum class State { Preparing, Ready, Sent, Failed, Cancelled };
+
+    struct Item {
+        AlbumItemInput input;
+        bool ready = false;
+        Json content;  // inputMessagePhoto / inputMessageDocument
+    };
+
+    void addItem(AlbumItemInput input);
+    // Mark one item prepared with its built input content. Returns false
+    // for a bad index. The last preparation flips the state to Ready.
+    bool prepareItem(size_t index, Json content);
+    // One item failed: the whole album fails (nothing is sent).
+    void failItem(size_t index);
+    void cancel();
+    void markSent();
+    bool allReady() const;
+    State state() const { return state_; }
+    const std::vector<Item> &items() const { return items_; }
+
+private:
+    std::vector<Item> items_;
+    State state_ = State::Preparing;
+};
+
+class ApiWrap {
+public:
+    ApiWrap(TdClient &td, data::Session &session);
+
+    // --- sub-managers (one accessor per feature, apiwrap.md §7.7) ---
+    api::PollsManager &polls() { return *polls_; }
+    api::StickersManager &stickers() { return *stickers_; }
+    api::ChatFiltersManager &chatFilters() { return *chatFilters_; }
+    api::InvitesManager &invites() { return *invites_; }
+    api::PremiumManager &premium() { return *premium_; }
+    api::StarsManager &stars() { return *stars_; }
+    api::StoriesManager &stories() { return *stories_; }
+    api::BotsManager &bots() { return *bots_; }
+    api::ReactionsManager &reactions() { return *reactions_; }
+
+    data::Session &session() { return session_; }
+    TdClient &client() { return td_; }
+
+    // --- update routing ------------------------------------------------
+    // Consume one frame's TdClient::pollUpdates() output: TDLib updates
+    // and request responses, folded into the Session. Call on the UI
+    // thread only. `openChatId` is the chat currently on screen (0 =
+    // none): a new message there does not raise its unread count.
+    void handleUpdates(const std::vector<Json> &updates, int64_t openChatId);
+
+    // Quit prevention (apiwrap.md §4): true while a send or a tracked
+    // modification is in flight; the app defers quitting until clear.
+    bool hasInflightWork() const;
+    void registerModifyRequest(const std::string &key);
+    void clearModifyRequest(const std::string &key);
+
+    // --- dialogs (chat list) -------------------------------------------
+    int64_t requestChats();  // getChats(chatListMain, limit 100)
+    int64_t requestChat(int64_t chatId);
+    int64_t requestMoreChats(int limit);  // getChats is limit-based
+    int64_t toggleChatIsPinned(int64_t chatId, bool isPinned);
+    int64_t setPinnedChats(const std::vector<int64_t> &chatIds);
+
+    // --- peers ----------------------------------------------------------
+    int64_t requestFullInfo(int64_t chatId);  // getChat (+ full info)
+    int64_t requestSupergroupFullInfo(int64_t supergroupId);
+    int64_t requestBasicGroupFullInfo(int64_t basicGroupId);
+
+    // --- history --------------------------------------------------------
+    int64_t requestHistory(int64_t chatId, int64_t fromMessageId, int limit);
+    int64_t requestMessage(int64_t chatId, int64_t messageId);
+    int64_t getChatMessageByDate(int64_t chatId, int32_t date);
+    int64_t searchChatMessages(int64_t chatId, const std::string &query,
+                               const std::string &filterType,
+                               int64_t fromMessageId, int limit);
+    int64_t getChatPinnedMessage(int64_t chatId);
+    int64_t getChatMessageCalendar(int64_t chatId,
+                                   const std::string &filterType,
+                                   int64_t fromMessageId);
+    int64_t getSavedMessagesTopicHistory(int64_t topicId,
+                                         int64_t fromMessageId, int limit);
+    int64_t getForumTopic(int64_t chatId, int32_t forumTopicId);
+    int64_t getChatEventLog(int64_t chatId, int64_t fromEventId, int limit);
+
+    // --- sending (local echo first, always) ----------------------------
+    // Returns the @extra id. The echo's sending_id is chosen by the
+    // Session; the immediate `message` response and the
+    // updateMessageSendSucceeded/Failed updates resolve it.
+    int64_t sendText(int64_t chatId, const std::string &text,
+                     const SendOptions &opts = SendOptions());
+    int64_t sendFile(int64_t chatId, const std::string &path,
+                     const std::string &caption, bool isPhoto,
+                     const SendOptions &opts = SendOptions());
+    // Two-phase album: prepare all items, then ONE sendMessageAlbum.
+    // Returns 0 and fails all echoes when preparation fails.
+    int64_t sendAlbum(int64_t chatId,
+                      const std::vector<AlbumItemInput> &items,
+                      const SendOptions &opts = SendOptions());
+    int64_t forwardMessages(int64_t chatId, int64_t fromChatId,
+                            const std::vector<int64_t> &messageIds,
+                            const SendOptions &opts, bool sendCopy,
+                            bool removeCaption);
+    int64_t editMessageText(int64_t chatId, int64_t messageId,
+                            const std::string &text);
+    int64_t editMessageCaption(int64_t chatId, int64_t messageId,
+                               const std::string &caption);
+    int64_t editMessageMedia(int64_t chatId, int64_t messageId,
+                             const std::string &path, bool isPhoto,
+                             const std::string &caption);
+
+    // --- message actions -------------------------------------------------
+    int64_t deleteMessages(int64_t chatId, const std::vector<int64_t> &ids,
+                           bool revoke);
+    int64_t deleteChatHistory(int64_t chatId, bool removeFromChatList,
+                              bool revoke);
+    int64_t deleteChatMessagesBySender(int64_t chatId, int64_t senderId);
+    int64_t viewMessages(int64_t chatId, const std::vector<int64_t> &ids,
+                         bool forceRead = true);
+    int64_t readAllChatMentions(int64_t chatId);
+    int64_t pinChatMessage(int64_t chatId, int64_t messageId,
+                           bool disableNotification, bool onlyForSelf);
+    int64_t unpinChatMessage(int64_t chatId, int64_t messageId);
+    int64_t unpinAllChatMessages(int64_t chatId);
+    // NAME TRAP: tdesktop's messages_SetTyping is TDLib sendChatAction.
+    int64_t sendChatAction(int64_t chatId, const std::string &actionType,
+                           int32_t progress = 0);
+    int64_t setChatDraftMessage(int64_t chatId, const std::string &text,
+                                int64_t replyToMessageId = 0);
+    int64_t getMessageLink(int64_t chatId, int64_t messageId,
+                           bool forAlbum = false);
+    int64_t getLinkPreview(const std::string &text);
+    int64_t getChatSponsoredMessages(int64_t chatId);
+
+    // --- channels / contacts / profile ----------------------------------
+    int64_t joinChat(int64_t chatId);
+    int64_t leaveChat(int64_t chatId);
+    int64_t setBio(const std::string &bio);
+    int64_t getGroupsInCommon(int64_t userId, int64_t offsetChatId,
+                              int32_t limit);
+    int64_t getContacts();
+    int64_t getUserProfilePhotos(int64_t userId, int32_t offset,
+                                 int32_t limit);
+    int64_t setSupergroupStickerSet(int64_t supergroupId,
+                                    int64_t stickerSetId);
+    int64_t getBlockedMessageSenders(const std::string &blockList,
+                                     int32_t offset, int32_t limit);
+    int64_t setMessageSenderBlockList(int64_t senderId,
+                                      const std::string &blockList);
+
+private:
+    // --- request plumbing ------------------------------------------------
+    Json sendOptions(const SendOptions &opts, int32_t sendingId);
+    Json formattedText(const std::string &text);
+    Json messageThreadTopic();  // messageTopicThread{0} for normal chats
+    Json inputReplyTo(int64_t messageId);
+    Json inputPhotoContent(const std::string &path,
+                           const std::string &caption);
+    Json inputDocumentContent(const std::string &path,
+                              const std::string &caption);
+    int64_t trackSend(const Json &request, int32_t sendingId);
+    void forgetSend(int32_t sendingId);  // drop in-flight tracking
+    void handleErrorResponse(const Json &error);
+
+    TdClient &td_;
+    data::Session &session_;
+
+    std::unique_ptr<api::PollsManager> polls_;
+    std::unique_ptr<api::StickersManager> stickers_;
+    std::unique_ptr<api::ChatFiltersManager> chatFilters_;
+    std::unique_ptr<api::InvitesManager> invites_;
+    std::unique_ptr<api::PremiumManager> premium_;
+    std::unique_ptr<api::StarsManager> stars_;
+    std::unique_ptr<api::StoriesManager> stories_;
+    std::unique_ptr<api::BotsManager> bots_;
+    std::unique_ptr<api::ReactionsManager> reactions_;
+
+    // @extra -> tag: "chats" | "chat" | "history:<id>" |
+    // "album:<albumId>" | "send:<sendingId>" | "folder:<id>" | ...
+    std::map<int64_t, std::string> pending_;
+    std::map<int64_t, std::string> pendingSends_;  // @extra -> sendingId
+    struct AlbumRecord {
+        int64_t chatId = 0;
+        std::vector<int64_t> tempIds;  // echoes, in item order
+    };
+    std::map<int64_t, AlbumRecord> albums_;  // albumId -> record
+    int64_t nextAlbumId_ = 1;
+    std::map<std::string, bool> modifyRequests_;  // in-flight edits/deletes
+};
+
+}  // namespace telim

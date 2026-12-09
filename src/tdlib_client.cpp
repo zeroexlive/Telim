@@ -410,6 +410,7 @@ int64_t TdClient::send(const Json &request) {
 }
 
 void TdClient::sendRaw(const std::string &json) {
+    (void)json;  // unused when TDLib is not linked (stub build)
 #ifdef TELIM_ENABLE_TDLIB
     if (clientId_ != 0) td_send(clientId_, json.c_str());
 #endif
@@ -570,37 +571,6 @@ int64_t TdClient::requestHistory(int64_t chatId, int64_t fromMessageId, int limi
     req.set("offset", Json::makeInt(0));
     req.set("limit", Json::makeInt(limit));
     req.set("only_local", Json::makeBool(false));
-    return send(req);
-}
-
-int64_t TdClient::sendTextMessage(int64_t chatId, const std::string &text) {
-    Json formatted = obj("formattedText");
-    formatted.set("text", Json::makeStr(text));
-    formatted.set("entities", Json::makeArr());
-    Json preview = obj("linkPreviewOptions");
-    preview.set("is_disabled", Json::makeBool(true));
-    Json content = obj("inputMessageText");
-    content.set("text", std::move(formatted));
-    content.set("link_preview_options", std::move(preview));
-    content.set("clear_draft", Json::makeBool(false));
-    Json req = obj("sendMessage");
-    req.set("chat_id", Json::makeInt(chatId));
-    req.set("message_thread_id", Json::makeInt(0));
-    req.set("reply_to", Json());
-    req.set("options", Json());
-    req.set("reply_markup", Json());
-    req.set("input_message_content", std::move(content));
-    return send(req);
-}
-
-int64_t TdClient::markChatRead(int64_t chatId, int64_t lastMessageId) {
-    Json req = obj("viewMessages");
-    req.set("chat_id", Json::makeInt(chatId));
-    req.set("message_thread_id", Json::makeInt(0));
-    Json ids = Json::makeArr();
-    ids.push(Json::makeInt(lastMessageId));
-    req.set("message_ids", std::move(ids));
-    req.set("force_read", Json::makeBool(true));
     return send(req);
 }
 

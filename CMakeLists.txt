@@ -36,9 +36,15 @@ if(TELIM_ENABLE_TDLIB)
 endif()
 
 add_executable(telim src/main.cpp src/tdlib_client.cpp
+               src/data/model.cpp
+               src/api/managers.cpp
+               src/apiwrap/api_wrap.cpp
                src/ui/fluid/theme.cpp src/ui/fluid/layout.cpp
                src/ui/fluid/state.cpp src/ui/fluid/widgets.cpp
                src/ui/fluid/screens.cpp)
+# Sub-module headers are included as "data/model.h", "api/managers.h",
+# "apiwrap/api_wrap.h" from src/ (and from each other).
+target_include_directories(telim PRIVATE src)
 target_link_libraries(telim PRIVATE cui::cui)
 if(TELIM_ENABLE_TDLIB)
     target_link_libraries(telim PRIVATE Td::TdJson)

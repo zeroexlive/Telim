@@ -17,9 +17,8 @@
 //
 // UI state (theme, filter, inspector, split ratios) lives in
 // fluid::FluidState (src/ui/fluid/state.h) and persists to
-// ~/.config/telim/fluid.conf. UI intents reach TDLib through the same
-// adapter functions P1 introduced (onSelectChatLive, sendTextMessage,
-// markChatRead); no network calls happen in paint callbacks.
+// ~/.config/telim/fluid.conf. UI intents reach TDLib through ApiWrap
+// (src/apiwrap/api_wrap.h); no network calls happen in paint callbacks.
 //
 // UI: CUI v1.5.0 (immediate-mode C99). This file is C++17, so it uses
 // CUI's _ex / _begin / _end functions with options structs filled in
@@ -35,10 +34,13 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <map>
 #include <string>
 #include <vector>
 
+#include "apiwrap/api_wrap.h"
+#include "data/model.h"
 #include "tdlib_client.h"
 #include "ui/fluid/layout.h"
 #include "ui/fluid/screens.h"
@@ -54,78 +56,138 @@ using telim::TdClient;
 using fluid::FluidShell;
 using fluid::InspectorMode;
 
-// ---------------------------------------------------------------- display model
-// (shared by mock and live mode; live mode fills it from TDLib objects)
-struct MockMessage {
-    int64_t id = 0;  // -1 = optimistic (sent, awaiting server echo)
-    std::string text;
-    bool mine = false;
-    std::string time;
-    std::string status;  // "Read" / "Sent", shown under your own last message
-};
+// Client, session and facade. Construction order matters: ApiWrap holds
+// references to both, so it is declared last.
+telim::TdClient g_td;
+telim::data::Session g_session;
+telim::ApiWrap g_api(g_td, g_session);
 
-struct MockChat {
-    int64_t id = 0;  // 0 in mock mode, TDLib chat id in live mode
-    std::string name;
-    std::string kind;  // "Saved", "Chat", "Group", "Channel", "Bot"
-    std::string last;
-    std::string time;
-    int unread = 0;
-    std::string status;  // e.g. "online", "last seen recently"
-    bool typing = false;
-    int64_t lastReadOutbox = 0;
-    bool historyLoaded = false;
-    std::vector<MockMessage> messages;
-    bool pinned = false;  // TDLib chat position is_pinned (live) / mock flag
-};
+// ---------------------------------------------------------------- display model
+// The display model IS the data model now (foundation tranche): the
+// Session in src/data/model.h owns peers, chats, messages, drafts,
+// folders, stickers, stories and options, fed by TDLib via ApiWrap
+// (src/apiwrap/api_wrap.h). Mock mode seeds the same Session with
+// local data, so the UI cannot tell the two apart.
 
 // ---------------------------------------------------------------- mock data (P0)
-std::vector<MockChat> g_chats = {
-    { 0, "Saved Messages", "Saved", "Note to self: pick up the design tokens", "09:12", 0, "Cloud storage",
-      false, 0, true,
-      { { 1, "Note to self: pick up the design tokens", true, "09:12", "Read" },
-        { 2, "And the Telim roadmap draft", true, "09:13", "Read" } } },
-    { 0, "Alice", "Chat", "Sounds good — see you at 6!", "10:41", 0, "online",
-      false, 0, true,
-      { { 1, "Did you see the new CUI release?", false, "10:32", "" },
-        { 2, "The chat component looks perfect for Telim", false, "10:33", "" },
-        { 3, "Yes! The composer grows as you type, too", true, "10:40", "Read" },
-        { 4, "Sounds good — see you at 6!", true, "10:41", "Read" } } },
-    { 0, "Family Group", "Group", "Mum: Who is bringing dessert?", "10:15", 3, "6 members, 2 online",
-      true, 0, true,
-      { { 1, "Sunday lunch is at 1pm, don't be late", false, "09:58", "" },
-        { 2, "I can bring the salad", true, "10:02", "Read" },
-        { 3, "Who is bringing dessert?", false, "10:15", "" } } },
-    { 0, "Telegram News", "Channel", "Telegram Desktop 7.5 is out", "08:00", 12, "1.2M subscribers",
-      false, 0, true,
-      { { 1, "Telegram Desktop 7.5 is out", false, "08:00", "" },
-        { 2, "New: collectible gifts, improved stories and faster media", false, "08:01", "" } } },
-    { 0, "Bob", "Chat", "Sending the file now", "Yesterday", 1, "last seen recently",
-      false, 0, true,
-      { { 1, "Can you review the draft when you get a chance?", false, "Yesterday", "" },
-        { 2, "Of course — sending the file now", true, "Yesterday", "Sent" } } },
-    { 0, "Design Team", "Group", "Lena: new mockups are in Figma", "Yesterday", 5, "12 members",
-      false, 0, true,
-      { { 1, "New mockups are in Figma", false, "Yesterday", "" },
-        { 2, "The chat list needs tighter spacing", false, "Yesterday", "" },
-        { 3, "Agreed, I'll try 8px gaps", true, "Yesterday", "Read" } } },
-    { 0, "BotFather", "Bot", "Choose a bot to manage", "Mon", 0, "bot",
-      false, 0, true,
-      { { 1, "Choose a bot to manage", false, "Mon", "" },
-        { 2, "/newbot — create a new bot", false, "Mon", "" } } },
-    { 0, "Carol", "Chat", "Happy birthday!", "Mon", 0, "online",
-      false, 0, true,
-      { { 1, "Happy birthday!", true, "Mon", "Read" },
-        { 2, "Thank you!!", false, "Mon", "" } } },
-    { 0, "Music Channel", "Channel", "New track: Midnight Drive", "Sun", 0, "48K subscribers",
-      false, 0, true,
-      { { 1, "New track: Midnight Drive", false, "Sun", "" },
-        { 2, "Full album drops Friday", false, "Sun", "" } } },
-    { 0, "Dave", "Chat", "Call me when you're free", "Sun", 2, "last seen 2 hours ago",
-      false, 0, true,
-      { { 1, "Call me when you're free", false, "Sun", "" },
-        { 2, "Will do — after lunch", true, "Sun", "Read" } } },
-};
+int64_t mockDate(int daysAgo, int hour, int minute) {
+    std::time_t now = std::time(nullptr);
+    std::tm local = *std::localtime(&now);
+    local.tm_hour = hour;
+    local.tm_min = minute;
+    local.tm_sec = 0;
+    local.tm_mday -= daysAgo;
+    return (int64_t)std::mktime(&local);
+}
+
+// Days back to the most recent weekday (0=Sun..6=Sat), at least 2 so the
+// list shows the weekday name instead of a time.
+int daysSinceWeekday(int targetWday) {
+    std::time_t now = std::time(nullptr);
+    std::tm local = *std::localtime(&now);
+    int ago = (local.tm_wday - targetWday + 7) % 7;
+    if (ago < 2) ago += 7;
+    return ago;
+}
+
+telim::data::Message mockMsg(int64_t id, const char *text, bool mine,
+                             int64_t date, const char *status) {
+    telim::data::Message m;
+    m.id = id;
+    m.text = text;
+    m.mine = mine;
+    m.date = date;
+    m.status = (std::string(status) == "Read")
+                   ? telim::data::Message::Status::Read
+                   : telim::data::Message::Status::Sent;
+    return m;
+}
+
+void addMockChat(int64_t id, const char *title, const char *kind,
+                 const char *status, int unread, bool pinned, bool typing,
+                 std::vector<telim::data::Message> msgs) {
+    telim::data::Chat c;
+    c.id = id;
+    c.title = title;
+    c.kind = kind;
+    c.status = status;
+    c.unread = unread;
+    c.pinned = pinned;
+    c.typing = typing;
+    c.historyLoaded = true;
+    g_session.addChat(c);
+    for (auto &m : msgs) g_session.addMessage(id, m);
+}
+
+void seedMockData() {
+    int64_t mon = daysSinceWeekday(1);  // Monday
+    int64_t sun = daysSinceWeekday(0);  // Sunday
+    addMockChat(-1, "Saved Messages", "Saved", "Cloud storage", 0, false,
+                false,
+                { mockMsg(1, "Note to self: pick up the design tokens", true,
+                          mockDate(0, 9, 12), "Read"),
+                  mockMsg(2, "And the Telim roadmap draft", true,
+                          mockDate(0, 9, 13), "Read") });
+    addMockChat(-2, "Alice", "Chat", "online", 0, false, false,
+                { mockMsg(1, "Did you see the new CUI release?", false,
+                          mockDate(0, 10, 32), ""),
+                  mockMsg(2, "The chat component looks perfect for Telim",
+                          false, mockDate(0, 10, 33), ""),
+                  mockMsg(3, "Yes! The composer grows as you type, too",
+                          true, mockDate(0, 10, 40), "Read"),
+                  mockMsg(4, "Sounds good — see you at 6!", true,
+                          mockDate(0, 10, 41), "Read") });
+    addMockChat(-3, "Family Group", "Group", "6 members, 2 online", 3, true,
+                true,
+                { mockMsg(1, "Sunday lunch is at 1pm, don't be late", false,
+                          mockDate(0, 9, 58), ""),
+                  mockMsg(2, "I can bring the salad", true,
+                          mockDate(0, 10, 2), "Read"),
+                  mockMsg(3, "Who is bringing dessert?", false,
+                          mockDate(0, 10, 15), "") });
+    addMockChat(-4, "Telegram News", "Channel", "1.2M subscribers", 12, true,
+                false,
+                { mockMsg(1, "Telegram Desktop 7.5 is out", false,
+                          mockDate(0, 8, 0), ""),
+                  mockMsg(2,
+                          "New: collectible gifts, improved stories and "
+                          "faster media",
+                          false, mockDate(0, 8, 1), "") });
+    addMockChat(-5, "Bob", "Chat", "last seen recently", 1, false, false,
+                { mockMsg(1,
+                          "Can you review the draft when you get a chance?",
+                          false, mockDate(1, 10, 0), ""),
+                  mockMsg(2, "Of course — sending the file now", true,
+                          mockDate(1, 10, 5), "Sent") });
+    addMockChat(-6, "Design Team", "Group", "12 members", 5, false, false,
+                { mockMsg(1, "New mockups are in Figma", false,
+                          mockDate(1, 9, 0), ""),
+                  mockMsg(2, "The chat list needs tighter spacing", false,
+                          mockDate(1, 9, 5), ""),
+                  mockMsg(3, "Agreed, I'll try 8px gaps", true,
+                          mockDate(1, 9, 10), "Read") });
+    addMockChat(-7, "BotFather", "Bot", "bot", 0, false, false,
+                { mockMsg(1, "Choose a bot to manage", false,
+                          mockDate(mon, 9, 0), ""),
+                  mockMsg(2, "/newbot — create a new bot", false,
+                          mockDate(mon, 9, 1), "") });
+    addMockChat(-8, "Carol", "Chat", "online", 0, false, false,
+                { mockMsg(1, "Happy birthday!", true, mockDate(mon, 10, 0),
+                          "Read"),
+                  mockMsg(2, "Thank you!!", false, mockDate(mon, 10, 1),
+                          "") });
+    addMockChat(-9, "Music Channel", "Channel", "48K subscribers", 0, false,
+                false,
+                { mockMsg(1, "New track: Midnight Drive", false,
+                          mockDate(sun, 9, 0), ""),
+                  mockMsg(2, "Full album drops Friday", false,
+                          mockDate(sun, 9, 1), "") });
+    addMockChat(-10, "Dave", "Chat", "last seen 2 hours ago", 2, false, false,
+                { mockMsg(1, "Call me when you're free", false,
+                          mockDate(sun, 10, 0), ""),
+                  mockMsg(2, "Will do — after lunch", true,
+                          mockDate(sun, 10, 5), "Read") });
+}
 
 int g_selected = 1;  // Alice (mock) / first chat (live)
 int64_t g_selectedChatId = 0;
@@ -141,12 +203,10 @@ float g_savedListRatio = -1;  // ratios persisted when they move
 float g_savedChatRatio = -1;
 
 // ---------------------------------------------------------------- live mode state
-TdClient g_td;
 bool g_mock = false;
 bool g_startAttempted = false;
 bool g_chatsRequested = false;
 bool g_wasReady = false;
-std::map<int64_t, std::string> g_pending;  // @extra -> "chats" | "chat" | "history:<id>"
 char g_phone[64] = "";
 char g_code[32] = "";
 char g_password[128] = "";
@@ -177,244 +237,33 @@ void text(cui_ctx *ui, const char *s, cui_font font, float size, cui_color color
 float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 // ------------------------------------------------------- live store (TDLib -> UI)
+// The Session (src/data/model.h) owns the store; ApiWrap (src/apiwrap/)
+// routes TDLib updates into it and sends requests. This file keeps only
+// the UI-side glue: which chat is selected and when to mark it read.
+
 int findChatIndex(int64_t id) {
-    for (int i = 0; i < (int)g_chats.size(); i++)
-        if (g_chats[i].id == id) return i;
+    const auto &chats = g_session.chats();
+    for (int i = 0; i < (int)chats.size(); i++)
+        if (chats[i].id == id) return i;
     return -1;
 }
 
-std::string chatKind(const Json &chat) {
-    const Json *type = chat.find("type");
-    std::string t = type ? type->tdType() : "";
-    if (t == "chatTypePrivate") {
-        const Json *uid = type->find("user_id");
-        if (uid && uid->asInt() == g_td.myUserId()) return "Saved";
-        return "Chat";
-    }
-    if (t == "chatTypeBasicGroup") return "Group";
-    if (t == "chatTypeSupergroup") {
-        const Json *ch = type->find("is_channel");
-        return (ch && ch->asBool()) ? "Channel" : "Group";
-    }
-    if (t == "chatTypeSecret") return "Chat";
-    return "Chat";
-}
-
-MockChat chatFromTl(const Json &chat) {
-    MockChat c;
-    c.id = chat.find("id") ? chat.find("id")->asInt() : 0;
-    c.name = chat.find("title") ? chat.find("title")->asString() : "";
-    c.kind = chatKind(chat);
-    c.unread = chat.find("unread_count") ? (int)chat.find("unread_count")->asInt() : 0;
-    c.lastReadOutbox = chat.find("last_read_outbox_message_id")
-                           ? chat.find("last_read_outbox_message_id")->asInt()
-                           : 0;
-    const Json *lm = chat.find("last_message");
-    if (lm && lm->isObject()) {
-        const Json *content = lm->find("content");
-        c.last = content ? telim::messageContentText(*content) : "";
-        c.time = telim::displayTime(lm->find("date") ? lm->find("date")->asInt() : 0);
-    }
-    // Pinned state comes from the chat's position in the main list.
-    const Json *pos = chat.find("positions");
-    if (pos && pos->isArray()) {
-        for (const Json &p : pos->arr) {
-            const Json *list = p.find("list");
-            if (list && list->tdType() == "chatListMain") {
-                const Json *pin = p.find("is_pinned");
-                c.pinned = pin && pin->asBool();
-            }
-        }
-    }
-    return c;
-}
-
-void upsertChat(const Json &chat) {
-    MockChat c = chatFromTl(chat);
-    if (c.id == 0) return;
-    int i = findChatIndex(c.id);
-    if (i >= 0) {
-        MockChat &old = g_chats[i];
-        old.name = c.name;
-        old.kind = c.kind;
-        old.unread = c.unread;
-        old.lastReadOutbox = c.lastReadOutbox;
-        old.pinned = c.pinned;
-        if (!c.last.empty() || c.time.empty() == false) {
-            old.last = c.last;
-            old.time = c.time;
-        }
-    } else {
-        g_chats.push_back(std::move(c));
-    }
-}
-
-MockMessage messageFromTl(const Json &m) {
-    MockMessage out;
-    out.id = m.find("id") ? m.find("id")->asInt() : 0;
-    out.mine = m.find("is_outgoing") ? m.find("is_outgoing")->asBool() : false;
-    const Json *content = m.find("content");
-    out.text = content ? telim::messageContentText(*content) : "";
-    out.time = telim::displayTime(m.find("date") ? m.find("date")->asInt() : 0);
-    if (out.mine) {
-        int64_t chatId = m.find("chat_id") ? m.find("chat_id")->asInt() : 0;
-        int ci = findChatIndex(chatId);
-        int64_t lastRead = ci >= 0 ? g_chats[ci].lastReadOutbox : 0;
-        out.status = (out.id != 0 && out.id <= lastRead) ? "Read" : "Sent";
-    }
-    return out;
-}
-
-void applyMessage(const Json &m) {
-    int64_t chatId = m.find("chat_id") ? m.find("chat_id")->asInt() : 0;
-    int i = findChatIndex(chatId);
-    if (i < 0) return;
-    MockChat &c = g_chats[i];
-    MockMessage mm = messageFromTl(m);
-    if (mm.mine) {
-        // Replace the optimistic echo (id -1, same text) if one is pending.
-        for (MockMessage &ex : c.messages) {
-            if (ex.id == -1 && ex.text == mm.text) {
-                ex.id = mm.id;
-                ex.time = mm.time;
-                ex.status = mm.status;
-                c.last = mm.text;
-                c.time = mm.time;
-                return;
-            }
-        }
-    }
-    for (const MockMessage &ex : c.messages)
-        if (ex.id != 0 && ex.id == mm.id) return;  // duplicate delivery
-    if (c.messages.size() >= 100) c.messages.erase(c.messages.begin());
-    c.messages.push_back(mm);
-    c.last = mm.text;
-    c.time = mm.time;
-    if (i != g_selected) {
-        c.unread++;
-    } else {
-        g_td.markChatRead(chatId, mm.id);
-    }
-}
-
 void onSelectChatLive(int index) {
-    if (g_mock || index < 0 || index >= (int)g_chats.size()) return;
-    MockChat &c = g_chats[index];
-    if (c.id == 0) return;  // placeholder rows have no live chat behind them
-    g_selectedChatId = c.id;
-    c.unread = 0;
-    if (!c.messages.empty())
-        g_td.markChatRead(c.id, c.messages.back().id);
-    if (!c.historyLoaded) {
-        c.historyLoaded = true;
-        int64_t extra = g_td.requestHistory(c.id, 0, 50);
-        g_pending[extra] = "history:" + std::to_string(c.id);
+    if (g_mock || index < 0 || index >= (int)g_session.chats().size()) return;
+    telim::data::Chat *c = g_session.chat(g_session.chats()[index].id);
+    if (!c || c->id == 0) return;  // placeholder rows have no live chat
+    g_selectedChatId = c->id;
+    c->unread = 0;
+    if (!c->messages.empty())
+        g_api.viewMessages(c->id, {c->messages.back().id}, true);
+    if (!c->historyLoaded) {
+        c->historyLoaded = true;
+        g_api.requestHistory(c->id, 0, 50);
     }
 }
 
 void applyUpdates(const std::vector<Json> &updates) {
-    for (const Json &u : updates) {
-        std::string t = u.tdType();
-        const Json *extra = u.find("@extra");
-        int64_t ex = extra ? extra->asInt() : 0;
-        if (t == "updateNewChat") {
-            const Json *c = u.find("chat");
-            if (c) upsertChat(*c);
-        } else if (t == "updateChatTitle") {
-            int64_t id = u.find("chat_id") ? u.find("chat_id")->asInt() : 0;
-            int i = findChatIndex(id);
-            if (i >= 0 && u.find("title")) g_chats[i].name = u.find("title")->asString();
-        } else if (t == "updateChatLastMessage") {
-            int64_t id = u.find("chat_id") ? u.find("chat_id")->asInt() : 0;
-            int i = findChatIndex(id);
-            if (i >= 0) {
-                const Json *lm = u.find("last_message");
-                if (lm && lm->isObject()) {
-                    const Json *content = lm->find("content");
-                    g_chats[i].last = content ? telim::messageContentText(*content) : "";
-                    g_chats[i].time = telim::displayTime(lm->find("date") ? lm->find("date")->asInt() : 0);
-                }
-                const Json *un = u.find("unread_count");
-                if (un) g_chats[i].unread = (int)un->asInt();
-                // New activity moves the chat to the top of the list.
-                MockChat moved = g_chats[i];
-                g_chats.erase(g_chats.begin() + i);
-                g_chats.insert(g_chats.begin(), std::move(moved));
-                if (g_selectedChatId != 0) g_selected = findChatIndex(g_selectedChatId);
-            }
-        } else if (t == "updateChatReadInbox") {
-            int64_t id = u.find("chat_id") ? u.find("chat_id")->asInt() : 0;
-            int i = findChatIndex(id);
-            const Json *un = u.find("unread_count");
-            if (i >= 0 && un) g_chats[i].unread = (int)un->asInt();
-        } else if (t == "updateNewMessage") {
-            const Json *m = u.find("message");
-            if (m) applyMessage(*m);
-        } else if (t == "updateMessageContent") {
-            int64_t chatId = u.find("chat_id") ? u.find("chat_id")->asInt() : 0;
-            int64_t msgId = u.find("message_id") ? u.find("message_id")->asInt() : 0;
-            int i = findChatIndex(chatId);
-            if (i >= 0) {
-                const Json *nc = u.find("new_content");
-                std::string txt = nc ? telim::messageContentText(*nc) : "";
-                for (MockMessage &mm : g_chats[i].messages)
-                    if (mm.id == msgId) mm.text = txt;
-                if (!g_chats[i].messages.empty() &&
-                    g_chats[i].messages.back().id == msgId)
-                    g_chats[i].last = txt;
-            }
-        } else if (t == "updateDeleteMessages") {
-            int64_t chatId = u.find("chat_id") ? u.find("chat_id")->asInt() : 0;
-            int i = findChatIndex(chatId);
-            const Json *ids = u.find("message_ids");
-            if (i >= 0 && ids && ids->isArray()) {
-                for (const Json &idv : ids->arr) {
-                    int64_t mid = idv.asInt();
-                    auto &msgs = g_chats[i].messages;
-                    msgs.erase(std::remove_if(msgs.begin(), msgs.end(),
-                                              [&](const MockMessage &m) { return m.id == mid; }),
-                               msgs.end());
-                }
-            }
-        } else if (t == "chats") {
-            auto it = g_pending.find(ex);
-            if (it != g_pending.end() && it->second == "chats") {
-                g_pending.erase(it);
-                const Json *ids = u.find("chat_ids");
-                if (ids && ids->isArray()) {
-                    for (const Json &idv : ids->arr) {
-                        int64_t extra2 = g_td.requestChat(idv.asInt());
-                        g_pending[extra2] = "chat";
-                    }
-                }
-            }
-        } else if (t == "chat") {
-            auto it = g_pending.find(ex);
-            if (it != g_pending.end() && it->second == "chat") {
-                g_pending.erase(it);
-                upsertChat(u);
-            }
-        } else if (t == "messages") {
-            auto it = g_pending.find(ex);
-            if (it != g_pending.end() && it->second.rfind("history:", 0) == 0) {
-                int64_t chatId = std::stoll(it->second.substr(8));
-                g_pending.erase(it);
-                int i = findChatIndex(chatId);
-                const Json *arr = u.find("messages");
-                if (i >= 0 && arr && arr->isArray()) {
-                    g_chats[i].messages.clear();
-                    // TDLib returns newest first; display oldest first.
-                    for (auto rit = arr->arr.rbegin(); rit != arr->arr.rend(); ++rit)
-                        g_chats[i].messages.push_back(messageFromTl(*rit));
-                }
-            }
-        } else if (t == "message") {
-            // sendMessage echo (also delivered via updateNewMessage).
-            applyMessage(u);
-        }
-        // "error" responses are captured by the wrapper (lastError) and
-        // shown on the login screens; other updates are ignored in P1.
-    }
+    g_api.handleUpdates(updates, g_selectedChatId);
     if (g_selectedChatId != 0) {
         int idx = findChatIndex(g_selectedChatId);
         if (idx >= 0) g_selected = idx;
@@ -426,10 +275,9 @@ void restartClient() {
     g_startAttempted = false;
     g_chatsRequested = false;
     g_wasReady = false;
-    g_chats.clear();
+    g_session.clear();
     g_selected = 0;
     g_selectedChatId = 0;
-    g_pending.clear();
     g_code[0] = '\0';
     g_password[0] = '\0';
 }
@@ -438,12 +286,12 @@ void restartClient() {
 void clearLiveState();  // defined below (login section); used by the titlebar
 
 std::string draftKey(int index) {
-    if (index < 0 || index >= (int)g_chats.size()) return "";
+    if (index < 0 || index >= (int)g_session.chats().size()) return "";
     if (g_mock) return "mock:" + std::to_string(index);
-    return "live:" + std::to_string(g_chats[index].id);
+    return "live:" + std::to_string(g_session.chats()[index].id);
 }
 
-bool chatMatchesFilter(const MockChat &c, fluid::ChatFilter f) {
+bool chatMatchesFilter(const telim::data::Chat &c, fluid::ChatFilter f) {
     using fluid::ChatFilter;
     switch (f) {
         case ChatFilter::All: return true;
@@ -460,13 +308,13 @@ bool chatMatchesFilter(const MockChat &c, fluid::ChatFilter f) {
 
 int unreadForFilter(fluid::ChatFilter f) {
     int total = 0;
-    for (const MockChat &c : g_chats)
+    for (const telim::data::Chat &c : g_session.chats())
         if (chatMatchesFilter(c, f)) total += c.unread;
     return total;
 }
 
 void selectChat(int index) {
-    if (index < 0 || index >= (int)g_chats.size() || index == g_selected) return;
+    if (index < 0 || index >= (int)g_session.chats().size() || index == g_selected) return;
     // Stash the outgoing chat's draft, restore the incoming chat's.
     std::string oldKey = draftKey(g_selected);
     if (!oldKey.empty()) g_drafts[oldKey] = g_draft;
@@ -475,8 +323,9 @@ void selectChat(int index) {
     auto it = g_drafts.find(key);
     std::snprintf(g_draft, sizeof g_draft, "%s",
                   it == g_drafts.end() ? "" : it->second.c_str());
-    g_selectedChatId = g_chats[index].id;
-    g_chats[index].unread = 0;
+    g_selectedChatId = g_session.chats()[index].id;
+    if (telim::data::Chat *sel = g_session.chat(g_selectedChatId))
+        sel->unread = 0;
     if (!g_mock) onSelectChatLive(index);
 }
 
@@ -652,10 +501,10 @@ void draw_chat_list(cui_ctx *ui, const FluidShell &shell) {
     // Rows. With filter All and no search text, pinned chats group under
     // PINNED and the rest under RECENT; otherwise a flat filtered list.
     auto drawRow = [&](int i) {
-        MockChat &chat = g_chats[i];
+        const telim::data::Chat &chat = g_session.chats()[i];
         cui_push_id_int(ui, i);
-        if (fluid::fluid_chat_row(ui, chat.name.c_str(), chat.last.c_str(),
-                                  chat.time.c_str(), chat.unread,
+        if (fluid::fluid_chat_row(ui, chat.title.c_str(), chat.lastText.c_str(),
+                                  chat.lastTime.c_str(), chat.unread,
                                   chat.status.c_str(), i == g_selected,
                                   g_fluid.compactDensity)) {
             selectChat(i);
@@ -664,9 +513,9 @@ void draw_chat_list(cui_ctx *ui, const FluidShell &shell) {
         cui_pop_id(ui);
     };
     auto visible = [&](int i) {
-        const MockChat &chat = g_chats[i];
+        const telim::data::Chat &chat = g_session.chats()[i];
         return chatMatchesFilter(chat, g_fluid.filter) &&
-               ci_contains(chat.name + " " + chat.last, g_search);
+               ci_contains(chat.title + " " + chat.lastText, g_search);
     };
 
     cui_scroll_opts sc{};
@@ -680,9 +529,9 @@ void draw_chat_list(cui_ctx *ui, const FluidShell &shell) {
     if (showSections) {
         for (int pass = 0; pass < 2; pass++) {
             bool any = false;
-            for (int i = 0; i < (int)g_chats.size(); i++) {
+            for (int i = 0; i < (int)g_session.chats().size(); i++) {
                 if (!visible(i)) continue;
-                if (g_chats[i].pinned != (pass == 0)) continue;
+                if (g_session.chats()[i].pinned != (pass == 0)) continue;
                 if (!any) {
                     fluid::fluid_section_label(ui, pass == 0 ? "PINNED" : "RECENT");
                     any = true;
@@ -692,7 +541,7 @@ void draw_chat_list(cui_ctx *ui, const FluidShell &shell) {
             }
         }
     } else {
-        for (int i = 0; i < (int)g_chats.size(); i++) {
+        for (int i = 0; i < (int)g_session.chats().size(); i++) {
             if (!visible(i)) continue;
             drawRow(i);
             shown++;
@@ -711,9 +560,20 @@ void draw_chat_list(cui_ctx *ui, const FluidShell &shell) {
 }
 
 // ------------------------------------------------------------- Fluid chat view
+const char *messageStatusText(telim::data::Message::Status s) {
+    using telim::data::Message;
+    switch (s) {
+        case Message::Status::Read: return "Read";
+        case Message::Status::Sent: return "Sent";
+        case Message::Status::Sending: return "Sending…";
+        case Message::Status::Failed: return "Failed";
+    }
+    return "";
+}
+
 void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
     const fluid::FluidPalette &pal = fluid::fluid_palette(g_fluid.dark);
-    if (g_chats.empty()) {
+    if (g_session.chats().empty()) {
         cui_box col{};
         col.width = CUI_FILL;
         col.height = CUI_FILL;
@@ -726,7 +586,7 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
         cui_box_end(ui);
         return;
     }
-    MockChat &chat = g_chats[g_selected];
+    const telim::data::Chat &chat = g_session.chats()[g_selected];
     cui_box col{};
     col.width = CUI_FILL;
     col.height = CUI_FILL;
@@ -752,12 +612,12 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
     cui_avatar_opts ao{};
     ao.size = 40;
     ao.status = chat.status == "online" ? "online" : nullptr;
-    cui_avatar_ex(ui, chat.name.c_str(), &ao);
+    cui_avatar_ex(ui, chat.title.c_str(), &ao);
     cui_box c2{};
     c2.width = CUI_FILL;
     c2.gap = 0;
     cui_column_begin(ui, &c2);
-    text(ui, chat.name.c_str(), CUI_FONT_MEDIUM, 15, CUI_COLOR_FOREGROUND, true, CUI_FILL);
+    text(ui, chat.title.c_str(), CUI_FONT_MEDIUM, 15, CUI_COLOR_FOREGROUND, true, CUI_FILL);
     text(ui, chat.status.c_str(), CUI_FONT_BODY, 12, CUI_COLOR_TEXT_SECONDARY, true,
          CUI_FILL);
     cui_box_end(ui);
@@ -797,10 +657,10 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
             po.gap = 0;
             if (cui_popover_begin(ui, "inspector-popover", &po)) {
                 fluid::FluidInspectorData d;
-                d.title = chat.name.c_str();
+                d.title = chat.title.c_str();
                 d.kind = chat.kind.c_str();
                 d.status = chat.status.c_str();
-                d.avatarName = chat.name.c_str();
+                d.avatarName = chat.title.c_str();
                 d.hasChat = true;
                 if (fluid::fluid_draw_inspector(ui, d, g_fluid.inspectorTab)) {
                     g_fluid.inspectorOpen = false;
@@ -822,8 +682,8 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
             toggleInspector();
         if (cui_menu_item_ex(ui, "Mark as read", &io)) {
             if (!g_mock && chat.id != 0 && !chat.messages.empty())
-                g_td.markChatRead(chat.id, chat.messages.back().id);
-            chat.unread = 0;
+                g_api.viewMessages(chat.id, {chat.messages.back().id}, true);
+            if (telim::data::Chat *sel = g_session.chat(chat.id)) sel->unread = 0;
         }
         cui_menu_separator(ui);
         cui_menu_item_opts dis{};
@@ -845,40 +705,44 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
     cui_scroll_begin(ui, &sc);
     cui_chat_divider(ui, "Today");
     for (int i = 0; i < (int)chat.messages.size(); i++) {
-        const MockMessage &m = chat.messages[i];
+        const telim::data::Message &m = chat.messages[i];
         bool grouped = i > 0 && chat.messages[i - 1].mine == m.mine;
         bool last_in_group =
             i + 1 >= (int)chat.messages.size() ||
             chat.messages[i + 1].mine != m.mine;
         cui_chat_opts o{};
         o.mine = m.mine;
-        o.author = (!m.mine && !grouped) ? chat.name.c_str() : nullptr;
-        o.time = m.time.c_str();
-        o.status = (m.mine && last_in_group) ? m.status.c_str() : nullptr;
+        o.author = (!m.mine && !grouped) ? chat.title.c_str() : nullptr;
+        std::string msgTime = telim::displayTime(m.date);
+        o.time = msgTime.c_str();
+        o.status = (m.mine && last_in_group) ? messageStatusText(m.status) : nullptr;
         o.grouped = grouped;
         o.last_in_group = last_in_group;
         cui_chat_message_ex(ui, m.text.c_str(), &o);
     }
-    if (chat.typing) cui_typing_indicator(ui, chat.name.c_str());
+    if (chat.typing) cui_typing_indicator(ui, chat.title.c_str());
     cui_scroll_end(ui);
 
-    // Composer: Enter sends. Live: TDLib sendMessage + optimistic echo.
-    // Mock: appends locally only.
+    // Composer: Enter sends. Live: ApiWrap::sendText inserts the local
+    // echo first, then sends (foundation contract). Mock: appends a sent
+    // message to the Session locally only.
     cui_composer_opts co{};
     co.placeholder = "Message";
     int ev = cui_chat_composer_ex(ui, "composer", g_draft, sizeof g_draft, &co);
     if (ev & CUI_COMPOSER_SEND) {
         if (g_draft[0] != '\0') {
             if (!g_mock && chat.id != 0) {
-                g_td.sendTextMessage(chat.id, g_draft);
-                if (chat.messages.size() >= 100) chat.messages.erase(chat.messages.begin());
-                chat.messages.push_back(MockMessage{ -1, g_draft, true, "now", "Sent" });
+                g_api.sendText(chat.id, g_draft);
             } else {
-                if (chat.messages.size() >= 100) chat.messages.erase(chat.messages.begin());
-                chat.messages.push_back(MockMessage{ 0, g_draft, true, "now", "Sent" });
+                static int64_t mockMsgId = 1000;
+                telim::data::Message m;
+                m.id = ++mockMsgId;
+                m.text = g_draft;
+                m.mine = true;
+                m.date = (int64_t)std::time(nullptr);
+                m.status = telim::data::Message::Status::Sent;
+                g_session.addMessage(chat.id, m);
             }
-            chat.last = g_draft;
-            chat.time = "now";
         }
         g_drafts.erase(draftKey(g_selected));
         g_draft[0] = '\0';
@@ -893,17 +757,17 @@ void draw_inspector_column(cui_ctx *ui) {
     col.height = CUI_FILL;
     col.bg = CUI_COLOR_SURFACE;
     cui_column_begin(ui, &col);
-    if (g_chats.empty()) {
+    if (g_session.chats().empty()) {
         fluid::FluidInspectorData d;
         if (fluid::fluid_draw_inspector(ui, d, g_fluid.inspectorTab))
             toggleInspector();
     } else {
-        MockChat &chat = g_chats[g_selected];
+        const telim::data::Chat &chat = g_session.chats()[g_selected];
         fluid::FluidInspectorData d;
-        d.title = chat.name.c_str();
+        d.title = chat.title.c_str();
         d.kind = chat.kind.c_str();
         d.status = chat.status.c_str();
-        d.avatarName = chat.name.c_str();
+        d.avatarName = chat.title.c_str();
         d.hasChat = true;
         if (fluid::fluid_draw_inspector(ui, d, g_fluid.inspectorTab))
             toggleInspector();
@@ -934,7 +798,7 @@ void draw_chat_layout(cui_ctx *ui, const FluidShell &shell) {
     cui_row_begin(ui, &body);
     if (shell.railW > 0) draw_rail(ui, shell);
     if (shell.singlePane) {
-        if (g_fluid.singleShowChat && !g_chats.empty())
+        if (g_fluid.singleShowChat && !g_session.chats().empty())
             draw_chat_view(ui, shell);
         else
             draw_chat_list(ui, shell);
@@ -1116,12 +980,11 @@ void draw_login(cui_ctx *ui, AuthState auth) {
 }
 
 void clearLiveState() {
-    g_chats.clear();
+    g_session.clear();
     g_selected = 0;
     g_selectedChatId = 0;
     g_chatsRequested = false;
     g_wasReady = false;
-    g_pending.clear();
 }
 
 // ------------------------------------------------------------- settings dialog
@@ -1198,7 +1061,7 @@ void frame(cui_ctx *ui, void *) {
             // First Ready: drop the P0 placeholder chats (P1 left them in
             // the list alongside live chats); live chats arrive via
             // updateNewChat from here on.
-            g_chats.clear();
+            g_session.clear();
             g_selected = 0;
             g_selectedChatId = 0;
             g_drafts.clear();
@@ -1207,7 +1070,7 @@ void frame(cui_ctx *ui, void *) {
         g_wasReady = true;
         if (!g_chatsRequested) {
             g_chatsRequested = true;
-            g_pending[g_td.requestChats()] = "chats";
+            g_api.requestChats();
         }
         draw_chat_layout(ui, shell);
     } else {
@@ -1227,8 +1090,7 @@ void frame(cui_ctx *ui, void *) {
 int main(int argc, char **argv) {
     g_fluid.load();
     // Mock dev data: two pinned chats so the PINNED section is visible.
-    g_chats[2].pinned = true;  // Family Group
-    g_chats[3].pinned = true;  // Telegram News
+    seedMockData();
     for (int i = 1; i < argc; i++)
         if (std::strcmp(argv[i], "--mock") == 0) g_mock = true;
     cui_app_desc desc{};
