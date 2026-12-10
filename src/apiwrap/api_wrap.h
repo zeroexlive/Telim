@@ -149,6 +149,9 @@ public:
     api::UsernameManager &usernames() { return *usernames_; }
     api::TranslateManager &translate() { return *translate_; }
     api::UrlAuthManager &urlAuth() { return *urlAuth_; }
+    // Wallet (P3): TON wallet requests (sendTonWalletTransfer /
+    // sendTonWalletTransaction, history, NFTs, toncenter).
+    api::TonWalletManager &tonWallet() { return *tonWallet_; }
 
     data::Session &session() { return session_; }
     TdClient &client() { return td_; }
@@ -423,6 +426,8 @@ private:
     std::unique_ptr<api::UsernameManager> usernames_;
     std::unique_ptr<api::TranslateManager> translate_;
     std::unique_ptr<api::UrlAuthManager> urlAuth_;
+    // Wallet (P3).
+    std::unique_ptr<api::TonWalletManager> tonWallet_;
 
     // @extra -> tag: "chats" | "chat" | "history:<id>" |
     // "album:<albumId>" | "send:<sendingId>" | "folder:<id>" | ...

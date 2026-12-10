@@ -20,38 +20,11 @@
 #include <vector>
 
 namespace telim::wallet {
-namespace {
 
-constexpr uint32_t kBocMagic = 0xB5EE9C72;
-constexpr int kSignatureBytes = 64;
-// The signed rotation request: the signature, then the opcode, the wallet
-// id, the expiration and the sequence number, then the new public key,
-// with that key's ownership proof in the single reference.
-constexpr int kRequestBytes = kSignatureBytes + 4 + 4 + 4 + 4 + 32;
-constexpr int kRequestRefs = 1;
-constexpr uint32_t kExternalOpcode = 0xFBBA99C8;
-constexpr uint32_t kInternalOpcode = 0xFBBA99C7;
-constexpr int kMaxCells = 64;
-constexpr int kMaxBytes = 64 * 1024;
-constexpr uint32_t kNftTransferOpcode = 0x5FCC3D14;
-constexpr int kNftTransferOwnerBits = 32 + 64 + 2 + 1 + 8 + 256;
-constexpr uint64_t kStdAddressTag = 0b10;
-
-struct Cell {
-    int dataFrom = 0;
-    int dataSize = 0;
-    int refsFrom = 0;
-    int refs = 0;
-    bool wholeBytes = false;
-};
-
-struct ParsedBoc {
-    std::vector<uint8_t> data;
-    std::vector<Cell> cells;
-    int refSize = 0;
-    int root = 0;
-    bool hasCrc = false;
-};
+// Shared helpers, declared in boc.h and also used by the BOC
+// builder (boc_build.cpp): strict standard padded base64 and
+// CRC-32C. They live outside the anonymous namespace below so
+// the builder can link against them.
 
 // Strict standard padded base64. Returns false on any malformed input
 // (wrong length, characters outside the alphabet, misplaced padding).
@@ -142,6 +115,39 @@ uint32_t Crc32c(const std::vector<uint8_t> &data, int size) {
     }
     return ~result;
 }
+
+namespace {
+
+constexpr uint32_t kBocMagic = 0xB5EE9C72;
+constexpr int kSignatureBytes = 64;
+// The signed rotation request: the signature, then the opcode, the wallet
+// id, the expiration and the sequence number, then the new public key,
+// with that key's ownership proof in the single reference.
+constexpr int kRequestBytes = kSignatureBytes + 4 + 4 + 4 + 4 + 32;
+constexpr int kRequestRefs = 1;
+constexpr uint32_t kExternalOpcode = 0xFBBA99C8;
+constexpr uint32_t kInternalOpcode = 0xFBBA99C7;
+constexpr int kMaxCells = 64;
+constexpr int kMaxBytes = 64 * 1024;
+constexpr uint32_t kNftTransferOpcode = 0x5FCC3D14;
+constexpr int kNftTransferOwnerBits = 32 + 64 + 2 + 1 + 8 + 256;
+constexpr uint64_t kStdAddressTag = 0b10;
+
+struct Cell {
+    int dataFrom = 0;
+    int dataSize = 0;
+    int refsFrom = 0;
+    int refs = 0;
+    bool wholeBytes = false;
+};
+
+struct ParsedBoc {
+    std::vector<uint8_t> data;
+    std::vector<Cell> cells;
+    int refSize = 0;
+    int root = 0;
+    bool hasCrc = false;
+};
 
 std::optional<uint64_t> ReadNumber(
     const std::vector<uint8_t> &data,
@@ -442,6 +448,42 @@ bool ValidUtf8(const std::vector<uint8_t> &bytes) {
 }
 
 }  // namespace
+
+// Parses a BOC into its cell tree for the builder's signing seam.
+// Strictly validated (see StrictlyValid); the tree owns each cell's
+// raw data bytes, usable bit count and reference indices.
+std::optional<BocTree> ParseBocTree(const std::string &bocBase64) {
+    const auto parsed = ParseBoc(bocBase64);
+    if (!parsed || !StrictlyValid(*parsed)) {
+        return std::nullopt;
+    }
+    BocTree out;
+    out.root = parsed->root;
+    out.cells.reserve(parsed->cells.size());
+    for (const auto &cell : parsed->cells) {
+        const auto bits = CellBits(parsed->data, cell);
+        if (!bits) {
+            return std::nullopt;
+        }
+        BocCell bocCell;
+        bocCell.bits = *bits;
+        bocCell.data.assign(
+            parsed->data.begin() + cell.dataFrom,
+            parsed->data.begin() + cell.dataFrom + cell.dataSize);
+        for (int i = 0; i < cell.refs; ++i) {
+            int offset = cell.refsFrom + i * parsed->refSize;
+            const auto ref =
+                ReadNumber(parsed->data, offset, parsed->refSize);
+            if (!ref ||
+                *ref >= static_cast<uint64_t>(parsed->cells.size())) {
+                return std::nullopt;
+            }
+            bocCell.refs.push_back(static_cast<int>(*ref));
+        }
+        out.cells.push_back(std::move(bocCell));
+    }
+    return out;
+}
 
 std::string BreakRotationSignature(const std::string &bocBase64) {
     auto parsed = ParseBoc(bocBase64);

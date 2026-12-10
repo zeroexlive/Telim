@@ -1252,6 +1252,14 @@ void applyUpdates(const std::vector<Json> &updates) {
         if (telim::calls::applyUpdateGroupCallVerificationState(
                 g_callsState.activeGroupCall, frame))
             continue;
+        // Wallet (P3): TON wallet state/gasless updates and transfer
+        // results go to the wallet UI state (journal + tx hash +
+        // three-way outcome). Consumed frames never reach
+        // handleUpdates.
+        if (telim::walletui::applyTonWalletUpdate(g_walletState, frame))
+            continue;
+        if (telim::walletui::applyTonWalletResponse(g_walletState, frame))
+            continue;
         // Stream tranche: the live-stream feeder observes
         // updateGroupCall (viewer count, stream ended) without
         // consuming the frame — the calls state machine still owns
@@ -5133,6 +5141,28 @@ int main(int argc, char **argv) {
         g_mockLoginScreen = ls;
     // Mock dev data: two pinned chats so the PINNED section is visible.
     seedMockData();
+    // Wallet (P3): wire the live TON submit hooks. The wallet UI stays
+    // decoupled from TdClient/ApiWrap — these lambdas are the seam
+    // between ui/wallet.cpp and the TonWallet manager. In mock mode
+    // the hooks stay null and sends are refused honestly.
+    g_walletState.submitTransfer =
+        [](const telim::walletui::SignedTransfer &t) {
+            return g_api.tonWallet().sendTonWalletTransfer(
+                t.userId, t.address, t.amountNano, t.comment,
+                t.commentEncrypted, t.sendingId, t.regularSignedBase64,
+                t.gaslessSignedBase64);
+        };
+    g_walletState.submitTransaction =
+        [](const std::string &regular, const std::string &gasless) {
+            return g_api.tonWallet().sendTonWalletTransaction(regular,
+                                                             gasless);
+        };
+    g_walletState.requestTonCenter =
+        [](const std::string &endpoint, bool isPost,
+           const std::string &queryOrPayload) {
+            return g_api.tonWallet().sendTonCenterApiRequest(
+                endpoint, isPost, queryOrPayload);
+        };
     // P2 media: history thumbnail callback (cached textures) and the
     // stories refresh flag (a getStory response rebuilds the viewer).
     g_historyState.mediaThumbnailFor = historyThumbnail;

@@ -83,6 +83,10 @@ target_include_directories(telim PRIVATE
                            ${FFMPEG_INCLUDE_DIRS} ${PULSE_INCLUDE_DIRS})
 target_link_libraries(telim PRIVATE ${FFMPEG_LIBRARIES} ${PULSE_LIBRARIES})
 
+# Wallet BOC builder (Worker A): cell hashing uses OpenSSL EVP SHA-256.
+find_package(OpenSSL REQUIRED)
+target_link_libraries(telim PRIVATE OpenSSL::Crypto)
+
 # Core-messaging sources (dialogs/history/chat_helpers/menu/PeerListBox).
 target_sources(telim PRIVATE
                src/ui/dialogs.cpp
@@ -131,12 +135,24 @@ target_sources(telim PRIVATE
 # src/news/news_requests.h; stubs refuse honestly, never fake.
 target_sources(telim PRIVATE
                src/wallet/boc.cpp
+               src/wallet/cell.cpp
+               src/wallet/boc_build.cpp
                src/wallet/toncenter.cpp
                src/wallet/wallet.cpp
                src/ui/wallet.cpp
                src/news/news_model.cpp
                src/news/news_requests.cpp
                src/ui/news.cpp)
+
+# Wallet signing engine (Worker B): TON mnemonic phrases + Ed25519
+# signing + v4R2 wallet addresses (OpenSSL EVP; no libsodium).
+# wallet_signer.cpp is the ISigner adapter over Worker A's
+# src/wallet/boc_build.h seam; the merged build proves the seam.
+# (OpenSSL was found + linked above, with the BOC builder.)
+target_sources(telim PRIVATE
+               src/wallet/mnemonic.cpp
+               src/wallet/signer.cpp
+               src/wallet/wallet_signer.cpp)
 
 # Boxes B tranche (ringtones, account/self-destruction TTL, username,
 # translate, URL auth): per-feature TDLib managers (see managers.h)
@@ -274,13 +290,16 @@ if(BUILD_TESTING)
                    src/tdlib_client.cpp src/ui/fluid/widgets.cpp
                    src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp
                    src/ui/wallet.cpp src/wallet/wallet.cpp
+                   src/wallet/cell.cpp src/wallet/boc_build.cpp
+                   src/wallet/boc.cpp src/wallet/mnemonic.cpp
+                   src/wallet/signer.cpp src/wallet/wallet_signer.cpp
                    src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp
                    src/media/ocr.cpp)
     target_include_directories(test_profiles_settings PRIVATE src
                                ${FFMPEG_INCLUDE_DIRS})
     target_compile_options(test_profiles_settings PRIVATE -Wall -Wextra)
     target_link_libraries(test_profiles_settings PRIVATE cui::cui
-                          ${FFMPEG_LIBRARIES})
+                          ${FFMPEG_LIBRARIES} OpenSSL::Crypto)
     if(TELIM_ENABLE_TDLIB)
         target_link_libraries(test_profiles_settings PRIVATE Td::TdJson)
     endif()
@@ -385,13 +404,16 @@ if(BUILD_TESTING)
                    src/tdlib_client.cpp src/ui/fluid/widgets.cpp
                    src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp
                    src/ui/wallet.cpp src/wallet/wallet.cpp
+                   src/wallet/cell.cpp src/wallet/boc_build.cpp
+                   src/wallet/boc.cpp src/wallet/mnemonic.cpp
+                   src/wallet/signer.cpp src/wallet/wallet_signer.cpp
                    src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp
                    src/media/ocr.cpp)
     target_include_directories(test_statistics PRIVATE src
                                ${FFMPEG_INCLUDE_DIRS})
     target_compile_options(test_statistics PRIVATE -Wall -Wextra)
     target_link_libraries(test_statistics PRIVATE cui::cui
-                          ${FFMPEG_LIBRARIES})
+                          ${FFMPEG_LIBRARIES} OpenSSL::Crypto)
     if(TELIM_ENABLE_TDLIB)
         target_link_libraries(test_statistics PRIVATE Td::TdJson)
     endif()
@@ -411,6 +433,47 @@ if(BUILD_TESTING)
     target_include_directories(test_wallet PRIVATE src)
     target_compile_options(test_wallet PRIVATE -Wall -Wextra)
     add_test(NAME wallet COMMAND test_wallet)
+
+    add_executable(test_boc_build tests/test_boc_build.cpp
+                   src/wallet/cell.cpp src/wallet/boc_build.cpp
+                   src/wallet/boc.cpp)
+    target_include_directories(test_boc_build PRIVATE src)
+    target_compile_options(test_boc_build PRIVATE -Wall -Wextra)
+    target_link_libraries(test_boc_build PRIVATE OpenSSL::Crypto)
+    add_test(NAME boc_build COMMAND test_boc_build)
+
+    # Wallet signing engine (Worker B): mnemonic -> seed -> Ed25519
+    # keys -> v4R2 address, sign/verify, demo refusal, secure wipe.
+    # Published vectors only; no network. Links wallet.cpp for the
+    # isValidTonAddress cross-check. The WalletSigner adapter is not
+    # tested here — it needs Worker A's boc_build.h seam.
+    add_executable(test_signer tests/test_signer.cpp
+                   src/wallet/mnemonic.cpp src/wallet/signer.cpp
+                   src/wallet/wallet.cpp)
+    target_include_directories(test_signer PRIVATE src)
+    target_compile_options(test_signer PRIVATE -Wall -Wextra)
+    target_link_libraries(test_signer PRIVATE OpenSSL::Crypto)
+    add_test(NAME signer COMMAND test_signer)
+
+    # Wallet signing tranche (worker C): TonWallet manager requests,
+    # send builders, UI send flow with a fake signer, confirm gate,
+    # and TDLib update/response routing. Offline only (stub TdClient).
+    # The merged send path links the BOC builder + signing engine
+    # (cell / boc_build / boc / mnemonic / signer / wallet_signer)
+    # and OpenSSL, so the real build + sign flow is exercised.
+    add_executable(test_wallet_sign tests/test_wallet_sign.cpp
+                   src/ui/wallet.cpp src/wallet/wallet.cpp src/ui/kit.cpp
+                   src/ui/qr.cpp src/tdlib_client.cpp src/api/managers.cpp
+                   src/wallet/cell.cpp src/wallet/boc_build.cpp
+                   src/wallet/boc.cpp src/wallet/mnemonic.cpp
+                   src/wallet/signer.cpp src/wallet/wallet_signer.cpp)
+    target_include_directories(test_wallet_sign PRIVATE src)
+    target_compile_options(test_wallet_sign PRIVATE -Wall -Wextra)
+    target_link_libraries(test_wallet_sign PRIVATE cui::cui OpenSSL::Crypto)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_wallet_sign PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME wallet_sign COMMAND test_wallet_sign)
 
     add_executable(test_news tests/test_news.cpp
                    src/news/news_model.cpp src/news/news_requests.cpp

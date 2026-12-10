@@ -99,6 +99,7 @@ ApiWrap::ApiWrap(TdClient &td, data::Session &session)
     usernames_ = std::make_unique<api::UsernameManager>(td_);
     translate_ = std::make_unique<api::TranslateManager>(td_);
     urlAuth_ = std::make_unique<api::UrlAuthManager>(td_);
+    tonWallet_ = std::make_unique<api::TonWalletManager>(td_);
 }
 
 bool ApiWrap::hasInflightWork() const {

@@ -822,4 +822,93 @@ private:
     telim::TdClient &td_;
 };
 
+// Telim wallet (P3) — TON wallet TDLib requests.
+//
+// VERIFIED against td_api.tl 1.8.71. All `bytes` parameters are
+// standard padded base64 strings — the form TDLib's JSON interface
+// expects for `bytes` fields, and the form the wallet BOC builder
+// (src/wallet/boc_build.h) and signer (ISigner) produce. The manager
+// passes them through verbatim; it never re-encodes or fabricates
+// transaction data.
+//
+// Two send functions exist in the scheme and they are NOT
+// interchangeable:
+//   * sendTonWalletTransfer (td_api.tl:17809) — sends TON to a user /
+//     address, with amount, comment and sending_id. This is the
+//     wallet-panel send function; the transfer is recorded in chat
+//     history. regular_transfer_data / gasless_transfer_data are the
+//     serialized (signed) transfer request datas; pass "" for the
+//     gasless data to force a regular transfer.
+//   * sendTonWalletTransaction (td_api.tl:17817) — sends an
+//     application-signed transaction with NO chat message attached.
+//     For gift deposits / on-chain purchases / sales only — NOT the
+//     user send path.
+// Responses (TonWalletTransferResult) arrive asynchronously and are
+// matched by @extra in ui/wallet.cpp (applyTonWalletResponse); the
+// transaction field may be null when the transfer is still pending —
+// that is the third outcome (unknown/pending), never success.
+class TonWalletManager {
+public:
+    explicit TonWalletManager(telim::TdClient &td) : td_(td) {}
+
+    // Triggers updateTonWalletState (td_api.tl:17761) /
+    // updateTonWalletGaslessTransfersInfo (td_api.tl:17764).
+    int64_t loadTonWalletState();
+    int64_t loadTonWalletGaslessTransfersInfo();
+    // direction: "" = all (null), "incoming", "outgoing"
+    // (transactionDirectionIncoming/Outgoing, td_api.tl:2140/2143).
+    // offset "" starts from the first chunk.
+    int64_t getTonWalletTransactions(const std::string &direction,
+                                     const std::string &offset,
+                                     int32_t limit);
+    int64_t getTonWalletTransaction(const std::string &transactionId);
+    // msgHashBase64 is the base64 msg_hash from a
+    // TonWalletTransferResult; errors while the transaction is not
+    // finalized yet (td_api.tl:17757).
+    int64_t getTonWalletTransactionByMsgHash(
+        const std::string &msgHashBase64);
+    int64_t createUserTonWallet(int64_t userId);
+    int64_t getAddressTonWallet(const std::string &address);
+    int64_t getTonWalletSecretPhrase(const std::string &password);
+    int64_t deleteTonWallet(const std::string &password);
+    // datas are standard padded base64 BOCs (see class note).
+    int64_t sendTonWalletTransaction(
+        const std::string &regularDataBase64,
+        const std::string &gaslessDataBase64);
+    // userId 0 = unknown (address-only send, td_api.tl:17809).
+    // sendingId is the non-persistent id echoed in
+    // messageSendingStatePending.
+    int64_t sendTonWalletTransfer(
+        int64_t userId, const std::string &address, int64_t amountNano,
+        const std::string &comment, bool isCommentEncrypted,
+        int32_t sendingId, const std::string &regularDataBase64,
+        const std::string &gaslessDataBase64);
+    // type: tonCenterApiRequestTypeGet{query} when isPost is false,
+    // tonCenterApiRequestTypePost{payload} when true
+    // (td_api.tl:2427/2430). Used for fee quotes / balance reads
+    // through TDLib's MTProto-proxied toncenter.
+    int64_t sendTonCenterApiRequest(const std::string &endpoint,
+                                    bool isPost,
+                                    const std::string &queryOrPayload);
+    int64_t getTonCenterStreamingApiUrl();
+    // offset "" starts from the first chunk; limit 1..20
+    // (td_api.tl:17836).
+    int64_t getTonWalletNfts(const std::string &offset, int32_t limit);
+
+private:
+    telim::TdClient &td_;
+};
+
+// Pure builders for the two send requests (testable without a
+// TdClient). Field names follow td_api.tl:17809/17817; `bytes`
+// fields carry the given base64 strings verbatim.
+Json buildSendTonWalletTransactionRequest(
+    const std::string &regularDataBase64,
+    const std::string &gaslessDataBase64);
+Json buildSendTonWalletTransferRequest(
+    int64_t userId, const std::string &address, int64_t amountNano,
+    const std::string &comment, bool isCommentEncrypted, int32_t sendingId,
+    const std::string &regularDataBase64,
+    const std::string &gaslessDataBase64);
+
 }  // namespace telim::api

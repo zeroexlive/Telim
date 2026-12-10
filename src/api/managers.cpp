@@ -2010,4 +2010,135 @@ int64_t FilesManager::addFileToDownloads(int32_t fileId, int64_t chatId,
 // which already takes a SearchMessagesFilter @type string — the
 // inspector uses it directly, so FilesManager does not duplicate it.
 
+// ---------------------------------------------------------------- TonWallet
+int64_t TonWalletManager::loadTonWalletState() {
+    return td_.send(req("loadTonWalletState"));
+}
+
+int64_t TonWalletManager::loadTonWalletGaslessTransfersInfo() {
+    return td_.send(req("loadTonWalletGaslessTransfersInfo"));
+}
+
+int64_t TonWalletManager::getTonWalletTransactions(
+    const std::string &direction, const std::string &offset,
+    int32_t limit) {
+    Json r = req("getTonWalletTransactions");
+    if (direction == "incoming") {
+        r.set("direction", typed("transactionDirectionIncoming"));
+    } else if (direction == "outgoing") {
+        r.set("direction", typed("transactionDirectionOutgoing"));
+    } else {
+        r.set("direction", Json());  // null = all (td_api.tl:17751)
+    }
+    r.set("offset", Json::makeStr(offset));
+    r.set("limit", Json::makeInt(limit));
+    return td_.send(r);
+}
+
+int64_t TonWalletManager::getTonWalletTransaction(
+    const std::string &transactionId) {
+    Json r = req("getTonWalletTransaction");
+    r.set("transaction_id", Json::makeStr(transactionId));
+    return td_.send(r);
+}
+
+int64_t TonWalletManager::getTonWalletTransactionByMsgHash(
+    const std::string &msgHashBase64) {
+    Json r = req("getTonWalletTransactionByMsgHash");
+    r.set("msg_hash", Json::makeStr(msgHashBase64));
+    return td_.send(r);
+}
+
+int64_t TonWalletManager::createUserTonWallet(int64_t userId) {
+    Json r = req("createUserTonWallet");
+    r.set("user_id", Json::makeInt(userId));
+    return td_.send(r);
+}
+
+int64_t TonWalletManager::getAddressTonWallet(const std::string &address) {
+    Json r = req("getAddressTonWallet");
+    r.set("address", Json::makeStr(address));
+    return td_.send(r);
+}
+
+int64_t TonWalletManager::getTonWalletSecretPhrase(
+    const std::string &password) {
+    Json r = req("getTonWalletSecretPhrase");
+    r.set("password", Json::makeStr(password));
+    return td_.send(r);
+}
+
+int64_t TonWalletManager::deleteTonWallet(const std::string &password) {
+    Json r = req("deleteTonWallet");
+    r.set("password", Json::makeStr(password));
+    return td_.send(r);
+}
+
+Json buildSendTonWalletTransactionRequest(
+    const std::string &regularDataBase64,
+    const std::string &gaslessDataBase64) {
+    Json r = req("sendTonWalletTransaction");
+    r.set("regular_transaction_data", Json::makeStr(regularDataBase64));
+    r.set("gasless_transaction_data", Json::makeStr(gaslessDataBase64));
+    return r;
+}
+
+int64_t TonWalletManager::sendTonWalletTransaction(
+    const std::string &regularDataBase64,
+    const std::string &gaslessDataBase64) {
+    return td_.send(buildSendTonWalletTransactionRequest(
+        regularDataBase64, gaslessDataBase64));
+}
+
+Json buildSendTonWalletTransferRequest(
+    int64_t userId, const std::string &address, int64_t amountNano,
+    const std::string &comment, bool isCommentEncrypted, int32_t sendingId,
+    const std::string &regularDataBase64,
+    const std::string &gaslessDataBase64) {
+    Json r = req("sendTonWalletTransfer");
+    r.set("user_id", Json::makeInt(userId));
+    r.set("address", Json::makeStr(address));
+    r.set("amount", Json::makeInt(amountNano));
+    r.set("comment", Json::makeStr(comment));
+    r.set("is_comment_encrypted", Json::makeBool(isCommentEncrypted));
+    r.set("sending_id", Json::makeInt(sendingId));
+    r.set("regular_transfer_data", Json::makeStr(regularDataBase64));
+    r.set("gasless_transfer_data", Json::makeStr(gaslessDataBase64));
+    return r;
+}
+
+int64_t TonWalletManager::sendTonWalletTransfer(
+    int64_t userId, const std::string &address, int64_t amountNano,
+    const std::string &comment, bool isCommentEncrypted, int32_t sendingId,
+    const std::string &regularDataBase64,
+    const std::string &gaslessDataBase64) {
+    return td_.send(buildSendTonWalletTransferRequest(
+        userId, address, amountNano, comment, isCommentEncrypted, sendingId,
+        regularDataBase64, gaslessDataBase64));
+}
+
+int64_t TonWalletManager::sendTonCenterApiRequest(
+    const std::string &endpoint, bool isPost,
+    const std::string &queryOrPayload) {
+    Json r = req("sendTonCenterApiRequest");
+    r.set("endpoint", Json::makeStr(endpoint));
+    Json type = req(isPost ? "tonCenterApiRequestTypePost"
+                          : "tonCenterApiRequestTypeGet");
+    type.set(isPost ? "payload" : "query", Json::makeStr(queryOrPayload));
+    r.set("type", std::move(type));
+    return td_.send(r);
+}
+
+int64_t TonWalletManager::getTonCenterStreamingApiUrl() {
+    return td_.send(req("getTonCenterStreamingApiUrl"));
+}
+
+int64_t TonWalletManager::getTonWalletNfts(const std::string &offset,
+                                           int32_t limit) {
+    Json r = req("getTonWalletNfts");
+    r.set("offset", Json::makeStr(offset));
+    r.set("limit", Json::makeInt(limit));
+    return td_.send(r);
+}
+
 }  // namespace telim::api

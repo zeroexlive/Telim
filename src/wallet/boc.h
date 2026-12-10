@@ -15,10 +15,47 @@
 
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace telim::wallet {
+
+// Shared helpers, also used by the BOC builder (boc_build.cpp):
+// strict standard padded base64, and CRC-32C (Castagnoli, reflected
+// polynomial 0x82F63B78; the BOC checksum is stored little-endian).
+[[nodiscard]] bool Base64Decode(const std::string &in,
+                                std::vector<uint8_t> &out);
+[[nodiscard]] std::string Base64Encode(
+    const std::vector<uint8_t> &in);
+[[nodiscard]] uint32_t Crc32c(const std::vector<uint8_t> &data,
+                              int size);
+
+// One parsed BOC cell: raw data bytes (ceil(bits/8), including the
+// completion-tag byte when the bit count is not a multiple of 8),
+// the usable bit count, and the indices of its references into
+// BocTree::cells.
+struct BocCell {
+    std::vector<uint8_t> data;
+    int bits = 0;
+    std::vector<int> refs;
+};
+
+// A strictly validated BOC as a cell tree: cells in topological
+// order (root first, every reference points at a later cell).
+struct BocTree {
+    std::vector<BocCell> cells;
+    int root = 0;
+};
+
+// Parses a standard padded base64 BOC into its cell tree. Nullopt on
+// any malformed input (bad base64, bad magic, bad flags, >64 cells,
+// >64 KiB, bad CRC when present, bad root, non-topological refs,
+// unusable bit counts). The builder uses this to implement the
+// signing seam without duplicating the parser.
+[[nodiscard]] std::optional<BocTree> ParseBocTree(
+    const std::string &bocBase64);
 
 // Replaces the 64-byte request signature of a Wallet rev00 key-rotation
 // message with random bytes and keeps every other bit. The emulator is

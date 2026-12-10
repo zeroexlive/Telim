@@ -528,10 +528,15 @@ bool parseExportDate(const std::string &text, int64_t &out) {
 
 bool exportDateInRange(int64_t date) {
     // 2013-08-01 .. today (export.md §2.3.7).
+    // NOTE: tm_isdst must be -1 here, matching parseExportDate: with the
+    // default 0 (standard time) mktime disagrees with parseExportDate on
+    // dates inside a DST period (e.g. 2013-08-01 in Asia/Tehran, then on
+    // DST), and the earliest allowed date is wrongly rejected.
     std::tm tmv{};
     tmv.tm_year = 2013 - 1900;
     tmv.tm_mon = 7;
     tmv.tm_mday = 1;
+    tmv.tm_isdst = -1;
     std::time_t minDate = std::mktime(&tmv);
     std::time_t now = std::time(nullptr);
     return date >= (int64_t)minDate && date <= (int64_t)now;
